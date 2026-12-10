@@ -21,6 +21,7 @@ import {
   ADMIN_ALL_PERMISSIONS,
   buildCombinedBarcode,
   LabelQueueItem,
+  normalizeWarehouseCode,
   PartRecord,
   RolePermissionMatrix,
   STANDARD_WAREHOUSES,
@@ -95,24 +96,15 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   onExecutePrintAndSaveTransaction,
   permissions = ADMIN_ALL_PERMISSIONS,
   activeSession,
-  availableWarehouses = STANDARD_WAREHOUSES,
 }) => {
   const isAdmin = (activeSession?.role || 'ADMIN') === 'ADMIN';
-  const userWarehouse = activeSession?.warehouseAssigned || 'WH-AGM01';
+  const userWarehouse = normalizeWarehouseCode(activeSession?.warehouseAssigned);
   const [adminDefaultWarehouse, setAdminDefaultWarehouse] = useState<string>(
     userWarehouse
   );
 
-  // Build deduplicated list of selectable warehouses for Admin
-  const warehouseOptions = Array.from(
-    new Set([
-      ...STANDARD_WAREHOUSES,
-      ...availableWarehouses,
-      userWarehouse,
-      ...parts.map((p) => p.warehouse).filter(Boolean),
-      ...queue.map((q) => q.warehouse).filter(Boolean),
-    ])
-  );
+  // Only the 3 official warehouses: LBR1, SPT1, IDMG
+  const warehouseOptions = STANDARD_WAREHOUSES;
 
   const [selectedPartIdToAdd, setSelectedPartIdToAdd] = useState<string>('');
   const [transactionType, setTransactionType] = useState<TransactionType>('INCOMING');
@@ -133,26 +125,27 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
   const today = new Date().toISOString().slice(0, 10);
 
-  // Sync operator name & enforce non-admin warehouse on queue items when activeSession changes
+  // Sync operator name, normalize legacy warehouses, & enforce non-admin warehouse on queue items
   React.useEffect(() => {
     if (activeSession?.fullName) {
       setOperatorName(activeSession.fullName);
     }
-    if (!isAdmin && userWarehouse) {
-      setQueue((prev) =>
-        prev.map((item) => {
-          if (item.warehouse === userWarehouse) return item;
-          return {
-            ...item,
-            warehouse: userWarehouse,
-            barcodeValue: buildCombinedBarcode(
-              item.stockCode || item.partNumber,
-              userWarehouse
-            ),
-          };
-        })
-      );
-    }
+    setQueue((prev) =>
+      prev.map((item) => {
+        const targetWh = !isAdmin
+          ? userWarehouse
+          : normalizeWarehouseCode(item.warehouse);
+        if (item.warehouse === targetWh) return item;
+        return {
+          ...item,
+          warehouse: targetWh,
+          barcodeValue: buildCombinedBarcode(
+            item.stockCode || item.partNumber,
+            targetWh
+          ),
+        };
+      })
+    );
   }, [activeSession?.username, activeSession?.fullName, isAdmin, userWarehouse, setQueue]);
 
   const totalUniqueItems = queue.length;
@@ -762,7 +755,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   maxLength={60}
                   value={operatorName}
                   onChange={(e) => setOperatorName(e.target.value)}
-                  placeholder="Misal: Budi S. (WH-AGM)"
+                  placeholder="Misal: Budi S. (LBR1)"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
                 />
               </div>
@@ -839,7 +832,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                 </option>
                 {parts.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.stockCode || p.partNumber} ({p.partNumber}) — {p.partName} [{p.warehouse || 'WH-AGM01'} · {p.rackLocation}]
+                    {p.stockCode || p.partNumber} ({p.partNumber}) — {p.partName} [{normalizeWarehouseCode(p.warehouse)} · {p.rackLocation}]
                   </option>
                 ))}
               </select>

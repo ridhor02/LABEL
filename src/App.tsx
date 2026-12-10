@@ -18,13 +18,12 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { KeyRound, LogIn, LogOut, Printer, Shield, ShieldCheck } from 'lucide-react';
+import { KeyRound, LogOut, Printer, Shield, ShieldCheck } from 'lucide-react';
 import {
   auth,
   db,
   handleFirestoreError,
   loginWithGoogle,
-  logoutUser,
   OperationType,
 } from './firebase';
 import {
@@ -36,6 +35,7 @@ import {
   DEFAULT_STOREMAN_PERMISSIONS,
   LabelQueueItem,
   LabelTransactionRecord,
+  normalizeWarehouseCode,
   PartInput,
   PartRecord,
   RolePermissionMatrix,
@@ -80,10 +80,43 @@ export function AppContent() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('PRINT_STATION');
 
-  const [parts, setParts] = useState<PartRecord[]>([]);
+  const [parts, setParts] = useState<PartRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('AGM_LOCAL_PARTS_CACHE');
+      if (saved) {
+        const parsed = JSON.parse(saved) as PartRecord[];
+        if (Array.isArray(parsed)) {
+          return parsed.map((p) => {
+            const wh = normalizeWarehouseCode(p.warehouse || p.supplier);
+            const sc = p.stockCode || p.partNumber;
+            return {
+              ...p,
+              warehouse: wh,
+              supplier: wh,
+              barcodeValue: buildCombinedBarcode(sc, wh),
+            };
+          });
+        }
+      }
+    } catch {
+      // Ignore parse errors
+    }
+    return [];
+  });
   const [partsLoading, setPartsLoading] = useState<boolean>(false);
 
-  const [transactions, setTransactions] = useState<LabelTransactionRecord[]>([]);
+  const [transactions, setTransactions] = useState<LabelTransactionRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('AGM_LOCAL_TRX_CACHE');
+      if (saved) {
+        const parsed = JSON.parse(saved) as LabelTransactionRecord[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore parse errors
+    }
+    return [];
+  });
   const [transactionsLoading, setTransactionsLoading] = useState<boolean>(false);
 
   // RBAC: Active Session (ADMIN vs STOREMAN), Username/Password Authentication & Staff Accounts
@@ -100,7 +133,13 @@ export function AppContent() {
   const [activeSession, setActiveSession] = useState<ActiveStaffSession>(() => {
     try {
       const saved = localStorage.getItem('AGM_ACTIVE_STAFF_SESSION');
-      if (saved) return JSON.parse(saved) as ActiveStaffSession;
+      if (saved) {
+        const parsed = JSON.parse(saved) as ActiveStaffSession;
+        return {
+          ...parsed,
+          warehouseAssigned: normalizeWarehouseCode(parsed.warehouseAssigned),
+        };
+      }
     } catch {
       // Ignore parse errors
     }
@@ -108,7 +147,7 @@ export function AppContent() {
       username: 'admin',
       fullName: 'Administrator Utama AGM',
       role: 'ADMIN',
-      warehouseAssigned: 'WH-AGM01',
+      warehouseAssigned: 'LBR1',
       authMode: 'STAFF_PIN',
     };
   });
@@ -130,14 +169,18 @@ export function AppContent() {
       if (saved) {
         const parsed = JSON.parse(saved) as StaffAccountRecord[];
         if (Array.isArray(parsed) && parsed.length > 0) {
+          const normalizedParsed = parsed.map((p) => ({
+            ...p,
+            warehouseAssigned: normalizeWarehouseCode(p.warehouseAssigned),
+          }));
           const mergedDefaults = [
             ...DEFAULT_STAFF_ACCOUNTS.filter(
               (def) =>
-                !parsed.some(
+                !normalizedParsed.some(
                   (p) => p.username.toLowerCase() === def.username.toLowerCase()
                 )
             ),
-            ...parsed,
+            ...normalizedParsed,
           ];
           return mergedDefaults;
         }
@@ -151,14 +194,7 @@ export function AppContent() {
   const activePermissions: RolePermissionMatrix =
     activeSession.role === 'ADMIN' ? ADMIN_ALL_PERMISSIONS : storemanPermissions;
 
-  const availableWarehouses = Array.from(
-    new Set([
-      ...STANDARD_WAREHOUSES,
-      activeSession.warehouseAssigned,
-      ...staffAccounts.map((s) => s.warehouseAssigned).filter(Boolean),
-      ...parts.map((p) => p.warehouse).filter(Boolean),
-    ])
-  );
+  const availableWarehouses = STANDARD_WAREHOUSES;
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -272,7 +308,6 @@ export function AppContent() {
   useEffect(() => {
     const uid = user?.uid;
     if (!authReady || !uid) {
-      setParts([]);
       return;
     }
 
@@ -290,7 +325,7 @@ export function AppContent() {
         const loaded: PartRecord[] = snapshot.docs.map((docSnap) => {
           const data = docSnap.data();
           const stockCode = String(data.stockCode || data.partNumber || 'STK001');
-          const warehouse = String(data.warehouse || data.supplier || 'WH-AGM01');
+          const warehouse = normalizeWarehouseCode(String(data.warehouse || data.supplier || 'LBR1'));
           return {
             id: docSnap.id,
             stockCode,
@@ -310,6 +345,11 @@ export function AppContent() {
         });
         loaded.sort((a, b) => a.stockCode.localeCompare(b.stockCode));
         setParts(loaded);
+        try {
+          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(loaded));
+        } catch {
+          // Ignore quota errors
+        }
         setPartsLoading(false);
       },
       (error) => {
@@ -325,7 +365,6 @@ export function AppContent() {
   useEffect(() => {
     const uid = user?.uid;
     if (!authReady || !uid) {
-      setTransactions([]);
       return;
     }
 
@@ -397,12 +436,28 @@ export function AppContent() {
 
   // Master Part CRUD Operations
   const handleCreatePart = async (input: PartInput) => {
-    if (!user) {
-      await handleSignIn();
-      return;
-    }
     const clean = sanitizePartInput(input);
     const docId = generateSafeDocId('part');
+    if (!user) {
+      const localRecord: PartRecord = {
+        id: docId,
+        ...clean,
+        supplier: clean.warehouse,
+        ownerId: 'local',
+      };
+      setParts((prev) => {
+        const next = [...prev, localRecord].sort((a, b) =>
+          a.stockCode.localeCompare(b.stockCode)
+        );
+        try {
+          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+      return;
+    }
     const path = `parts/${docId}`;
     try {
       await setDoc(doc(db, 'parts', docId), {
@@ -417,12 +472,31 @@ export function AppContent() {
   };
 
   const handleBulkCreateParts = async (inputs: PartInput[]) => {
+    const slice = inputs.slice(0, 25);
     if (!user) {
-      await handleSignIn();
+      const newRecords: PartRecord[] = slice.map((raw) => {
+        const clean = sanitizePartInput(raw);
+        return {
+          id: generateSafeDocId('part'),
+          ...clean,
+          supplier: clean.warehouse,
+          ownerId: 'local',
+        };
+      });
+      setParts((prev) => {
+        const next = [...prev, ...newRecords].sort((a, b) =>
+          a.stockCode.localeCompare(b.stockCode)
+        );
+        try {
+          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
       return;
     }
     const batch = writeBatch(db);
-    const slice = inputs.slice(0, 25);
     for (const raw of slice) {
       const clean = sanitizePartInput(raw);
       const docId = generateSafeDocId('part');
@@ -441,8 +515,29 @@ export function AppContent() {
   };
 
   const handleUpdatePart = async (id: string, input: PartInput) => {
-    if (!user) return;
     const clean = sanitizePartInput(input);
+    if (!user) {
+      setParts((prev) => {
+        const next = prev
+          .map((p) =>
+            p.id === id
+              ? {
+                  ...p,
+                  ...clean,
+                  supplier: clean.warehouse,
+                }
+              : p
+          )
+          .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
+        try {
+          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+      return;
+    }
     const path = `parts/${id}`;
     try {
       await updateDoc(doc(db, 'parts', id), {
@@ -464,7 +559,18 @@ export function AppContent() {
   };
 
   const handleDeletePart = async (id: string) => {
-    if (!user) return;
+    if (!user) {
+      setParts((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        try {
+          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+      return;
+    }
     const path = `parts/${id}`;
     try {
       await deleteDoc(doc(db, 'parts', id));
@@ -478,8 +584,8 @@ export function AppContent() {
     const isAdmin = activeSession.role === 'ADMIN';
     const newItems: LabelQueueItem[] = selectedParts.map((part, i) => {
       const effectiveWh = isAdmin
-        ? part.warehouse || part.supplier || 'WH-AGM01'
-        : activeSession.warehouseAssigned || 'WH-AGM01';
+        ? normalizeWarehouseCode(part.warehouse || part.supplier)
+        : normalizeWarehouseCode(activeSession.warehouseAssigned);
       return {
         queueId: `q-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
         stockCode: part.stockCode || part.partNumber,
@@ -658,8 +764,8 @@ export function AppContent() {
         qtyPerLabel: trx.qtyPerLabel,
         lotNumber: trx.lotNumber,
         rackLocation: trx.rackLocation,
-        warehouse: 'WH-AGM01',
-        barcodeValue: buildCombinedBarcode(trx.primaryPartNumber, 'WH-AGM01'),
+        warehouse: 'LBR1',
+        barcodeValue: buildCombinedBarcode(trx.primaryPartNumber, 'LBR1'),
         prodDate: today,
         qcStatus: 'PASSED',
         copies: Math.min(100, Math.max(1, trx.totalLabelsPrinted)),
@@ -737,16 +843,26 @@ export function AppContent() {
       qStaff,
       (snap) => {
         if (!snap.empty) {
+          let resetMap: Record<string, boolean> = {};
+          try {
+            const rawMap = localStorage.getItem('AGM_FORCE_RESET_MAP');
+            if (rawMap) resetMap = JSON.parse(rawMap) as Record<string, boolean>;
+          } catch {
+            // Ignore
+          }
+
           const cloudStaff: StaffAccountRecord[] = snap.docs.map((docSnap) => {
             const d = docSnap.data();
+            const uname = String(d.username || '');
             return {
               id: docSnap.id,
-              username: String(d.username || ''),
+              username: uname,
               fullName: String(d.fullName || ''),
               role: (d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN') as UserRole,
               pinCode: String(d.pinCode || '1234'),
-              warehouseAssigned: String(d.warehouseAssigned || 'WH-AGM01'),
+              warehouseAssigned: normalizeWarehouseCode(String(d.warehouseAssigned || 'LBR1')),
               active: Boolean(d.active ?? true),
+              mustResetPassword: Boolean(resetMap[uname.toLowerCase()]),
               ownerId: String(d.ownerId || ''),
               createdAt: d.createdAt,
               updatedAt: d.updatedAt,
@@ -827,9 +943,27 @@ export function AppContent() {
     }
   };
 
+  const persistForceResetFlag = (username: string, mustReset: boolean) => {
+    try {
+      const rawMap = localStorage.getItem('AGM_FORCE_RESET_MAP');
+      const map: Record<string, boolean> = rawMap
+        ? (JSON.parse(rawMap) as Record<string, boolean>)
+        : {};
+      if (mustReset) {
+        map[username.toLowerCase()] = true;
+      } else {
+        delete map[username.toLowerCase()];
+      }
+      localStorage.setItem('AGM_FORCE_RESET_MAP', JSON.stringify(map));
+    } catch {
+      // Ignore
+    }
+  };
+
   const handleCreateStaffAccount = async (input: StaffAccountInput) => {
     if (activeSession.role !== 'ADMIN') return;
     const newId = generateSafeDocId('staff');
+    const mustReset = Boolean(input.mustResetPassword);
     const localRecord: StaffAccountRecord = {
       id: newId,
       username: input.username.slice(0, 50),
@@ -838,8 +972,10 @@ export function AppContent() {
       pinCode: input.pinCode.slice(0, 20),
       warehouseAssigned: input.warehouseAssigned.slice(0, 60),
       active: input.active,
+      mustResetPassword: mustReset,
       ownerId: user?.uid || 'local',
     };
+    persistForceResetFlag(localRecord.username, mustReset);
     const nextList = [...staffAccounts, localRecord];
     setStaffAccounts(nextList);
     try {
@@ -872,6 +1008,8 @@ export function AppContent() {
     input: StaffAccountInput
   ) => {
     if (activeSession.role !== 'ADMIN') return;
+    const mustReset = Boolean(input.mustResetPassword);
+    persistForceResetFlag(input.username, mustReset);
     const nextList = staffAccounts.map((acc) =>
       acc.id === id
         ? {
@@ -882,6 +1020,7 @@ export function AppContent() {
             pinCode: input.pinCode.slice(0, 20),
             warehouseAssigned: input.warehouseAssigned.slice(0, 60),
             active: input.active,
+            mustResetPassword: mustReset,
           }
         : acc
     );
@@ -921,6 +1060,58 @@ export function AppContent() {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
+  };
+
+  const handleResetStaffPassword = async (
+    id: string,
+    newPassword: string,
+    mustResetOnNextLogin: boolean
+  ) => {
+    const target = staffAccounts.find((a) => a.id === id);
+    if (!target) return;
+    // Allow Admin or the user resetting their own password
+    const isSelf =
+      target.username.toLowerCase() === activeSession.username.toLowerCase();
+    if (activeSession.role !== 'ADMIN' && !isSelf && !target.mustResetPassword) {
+      return;
+    }
+
+    const cleanPass = newPassword.trim().slice(0, 20);
+    persistForceResetFlag(target.username, mustResetOnNextLogin);
+
+    const nextList = staffAccounts.map((acc) =>
+      acc.id === id
+        ? {
+            ...acc,
+            pinCode: cleanPass,
+            mustResetPassword: mustResetOnNextLogin,
+          }
+        : acc
+    );
+    setStaffAccounts(nextList);
+    try {
+      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
+    } catch {
+      // Ignore
+    }
+
+    if (!user || id.startsWith('default-')) return;
+    const path = `staff_accounts/${id}`;
+    try {
+      await updateDoc(doc(db, 'staff_accounts', id), {
+        pinCode: cleanPass,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleCompleteFirstLoginReset = async (
+    accountId: string,
+    newPassword: string
+  ) => {
+    await handleResetStaffPassword(accountId, newPassword, false);
   };
 
   const handleDeleteStaffAccount = async (id: string) => {
@@ -1121,8 +1312,7 @@ export function AppContent() {
       <StaffLoginScreen
         staffAccounts={staffAccounts}
         onLoginSuccess={handleSwitchSession}
-        onGoogleSignIn={handleSignIn}
-        googleUserEmail={user?.email}
+        onCompleteFirstLoginReset={handleCompleteFirstLoginReset}
       />
     );
   }
@@ -1280,26 +1470,6 @@ export function AppContent() {
               <Shield className="w-3.5 h-3.5" />
               Atur Hak Akses
             </button>
-
-            {user ? (
-              <button
-                type="button"
-                onClick={logoutUser}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Cloud: {user.email?.split('@')[0]}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Sinkron Cloud Google
-              </button>
-            )}
           </div>
         </div>
 
@@ -1353,8 +1523,11 @@ export function AppContent() {
             onCreateStaffAccount={handleCreateStaffAccount}
             onUpdateStaffAccount={handleUpdateStaffAccount}
             onDeleteStaffAccount={handleDeleteStaffAccount}
+            onResetStaffPassword={handleResetStaffPassword}
             onOpenLoginModal={handleOpenLoginModal}
             onLogoutSession={handleLogoutSession}
+            googleUserEmail={user?.email}
+            onConnectCloudDatabase={handleSignIn}
           />
         )}
       </main>
@@ -1365,8 +1538,7 @@ export function AppContent() {
         staffAccounts={staffAccounts}
         activeSession={activeSession}
         onSelectSession={handleSwitchSession}
-        onGoogleSignIn={handleSignIn}
-        googleUserEmail={user?.email}
+        onCompleteFirstLoginReset={handleCompleteFirstLoginReset}
         initialUsername={loginPrefillUser}
       />
 

@@ -48,13 +48,21 @@ export type PartCategory =
 export type PartUnit = 'PCS' | 'BOX' | 'SET' | 'KG' | 'ROLL' | 'PACK' | 'LTR' | 'MTR';
 
 export const STANDARD_WAREHOUSES: string[] = [
-  'WH-AGM01',
-  'WH-AGM02',
-  'WH-AGM03',
-  'WH-CENTRAL',
-  'WH-SITE01',
-  'WH-WORKSHOP',
+  'LBR1',
+  'SPT1',
+  'IDMG',
 ];
+
+/**
+ * Ensures any warehouse string (including legacy cached values) resolves strictly to one of the 3 valid warehouses: LBR1, SPT1, or IDMG.
+ */
+export function normalizeWarehouseCode(raw?: string | null): string {
+  const clean = (raw || '').trim().toUpperCase();
+  if (clean === 'LBR1') return 'LBR1';
+  if (clean === 'SPT1' || clean === 'WH-AGM02' || clean === 'WH-KM101') return 'SPT1';
+  if (clean === 'IDMG' || clean === 'WH-AGM03' || clean === 'WH-BUNATI') return 'IDMG';
+  return 'LBR1';
+}
 
 /**
  * Builds the barcode value by concatenating Stock Code and Warehouse WITHOUT ANY SPACES.
@@ -63,7 +71,7 @@ export function buildCombinedBarcode(stockCode: string, warehouse: string): stri
   const cleanStock = (stockCode || '').replace(/\s+/g, '').trim();
   const cleanWh = (warehouse || '').replace(/\s+/g, '').trim();
   const combined = `${cleanStock}${cleanWh}`;
-  return (combined || 'SC001WH01').slice(0, BLUEPRINT_CONSTRAINTS.PART.BARCODE_MAX);
+  return (combined || 'SC001LBR1').slice(0, BLUEPRINT_CONSTRAINTS.PART.BARCODE_MAX);
 }
 
 export interface PartRecord {
@@ -201,10 +209,7 @@ export function sanitizePartInput(raw: Partial<PartInput>) {
       .trim()
       .slice(0, BLUEPRINT_CONSTRAINTS.PART.RACK_MAX) || 'RAK-A01-01';
 
-  const cleanWarehouse =
-    (raw.warehouse || raw.supplier || 'WH-AGM01')
-      .trim()
-      .slice(0, BLUEPRINT_CONSTRAINTS.PART.WAREHOUSE_MAX) || 'WH-AGM01';
+  const cleanWarehouse = normalizeWarehouseCode(raw.warehouse || raw.supplier);
 
   // Barcode is always StockCode + Warehouse without spaces
   const cleanBarcode = buildCombinedBarcode(cleanStockCode, cleanWarehouse);
@@ -269,6 +274,7 @@ export interface StaffAccountRecord {
   pinCode: string;
   warehouseAssigned: string;
   active: boolean;
+  mustResetPassword?: boolean;
   ownerId: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -281,6 +287,7 @@ export interface StaffAccountInput {
   pinCode: string;
   warehouseAssigned: string;
   active: boolean;
+  mustResetPassword?: boolean;
 }
 
 export interface ActiveStaffSession {
@@ -298,17 +305,17 @@ export const DEFAULT_STAFF_ACCOUNTS: StaffAccountRecord[] = [
     fullName: 'Administrator Utama AGM',
     role: 'ADMIN',
     pinCode: 'admin123',
-    warehouseAssigned: 'WH-AGM01',
+    warehouseAssigned: 'LBR1',
     active: true,
     ownerId: 'system',
   },
   {
     id: 'default-storeman-main',
     username: 'storeman',
-    fullName: 'Petugas Storeman Gudang AGM',
+    fullName: 'Petugas Storeman Gudang LBR1',
     role: 'STOREMAN',
     pinCode: 'storeman123',
-    warehouseAssigned: 'WH-AGM01',
+    warehouseAssigned: 'LBR1',
     active: true,
     ownerId: 'system',
   },
@@ -318,17 +325,17 @@ export const DEFAULT_STAFF_ACCOUNTS: StaffAccountRecord[] = [
     fullName: 'Supervisor Admin Gudang AGM',
     role: 'ADMIN',
     pinCode: 'admin123',
-    warehouseAssigned: 'WH-AGM01',
+    warehouseAssigned: 'LBR1',
     active: true,
     ownerId: 'system',
   },
   {
     id: 'default-storeman-1',
     username: 'storeman.agm',
-    fullName: 'Storeman Logistik WH-AGM02',
+    fullName: 'Storeman Logistik SPT1',
     role: 'STOREMAN',
     pinCode: 'storeman123',
-    warehouseAssigned: 'WH-AGM02',
+    warehouseAssigned: 'SPT1',
     active: true,
     ownerId: 'system',
   },

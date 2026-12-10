@@ -16,8 +16,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'PCS',
     standardPack: 25,
     rackLocation: 'RAK-A01-02',
-    warehouse: 'WH-AGM01',
-    barcodeValue: buildCombinedBarcode('SC-1002458', 'WH-AGM01'),
+    warehouse: 'LBR1',
+    barcodeValue: buildCombinedBarcode('SC-1002458', 'LBR1'),
   },
   {
     stockCode: 'SC-1003891',
@@ -28,8 +28,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'PCS',
     standardPack: 10,
     rackLocation: 'RAK-B03-01',
-    warehouse: 'WH-AGM01',
-    barcodeValue: buildCombinedBarcode('SC-1003891', 'WH-AGM01'),
+    warehouse: 'LBR1',
+    barcodeValue: buildCombinedBarcode('SC-1003891', 'LBR1'),
   },
   {
     stockCode: 'SC-1005120',
@@ -40,8 +40,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'BOX',
     standardPack: 100,
     rackLocation: 'RAK-C02-04',
-    warehouse: 'WH-KM101',
-    barcodeValue: buildCombinedBarcode('SC-1005120', 'WH-KM101'),
+    warehouse: 'SPT1',
+    barcodeValue: buildCombinedBarcode('SC-1005120', 'SPT1'),
   },
   {
     stockCode: 'SC-1006412',
@@ -52,8 +52,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'PACK',
     standardPack: 50,
     rackLocation: 'RAK-A04-03',
-    warehouse: 'WH-BUNATI',
-    barcodeValue: buildCombinedBarcode('SC-1006412', 'WH-BUNATI'),
+    warehouse: 'IDMG',
+    barcodeValue: buildCombinedBarcode('SC-1006412', 'IDMG'),
   },
   {
     stockCode: 'SC-1007905',
@@ -63,8 +63,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'SET',
     standardPack: 5,
     rackLocation: 'RAK-B01-05',
-    warehouse: 'WH-AGM01',
-    barcodeValue: buildCombinedBarcode('SC-1007905', 'WH-AGM01'),
+    warehouse: 'LBR1',
+    barcodeValue: buildCombinedBarcode('SC-1007905', 'LBR1'),
   },
   {
     stockCode: 'SC-1008234',
@@ -75,8 +75,8 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
     unit: 'ROLL',
     standardPack: 1,
     rackLocation: 'RAK-D01-01',
-    warehouse: 'WH-KM101',
-    barcodeValue: buildCombinedBarcode('SC-1008234', 'WH-KM101'),
+    warehouse: 'SPT1',
+    barcodeValue: buildCombinedBarcode('SC-1008234', 'SPT1'),
   },
 ];
 
@@ -175,7 +175,7 @@ export async function parseMasterPartFile(file: File): Promise<PartInput[]> {
         'Lokasi Gudang',
         'supplier',
         'Supplier',
-      ]) || 'WH-AGM01';
+      ]) || 'LBR1';
 
     const effectiveStockCode =
       stockCode || partNumber || `SC-${String(i + 1).padStart(4, '0')}`;
@@ -273,7 +273,7 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
         'WH',
         'supplier',
         'Supplier',
-      ]) || 'WH-AGM01';
+      ]) || 'LBR1';
     const prodDate =
       findColumnValue(row, ['prodDate', 'Tanggal', 'Tgl Produksi', 'Date']) ||
       today;

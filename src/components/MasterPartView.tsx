@@ -19,6 +19,7 @@ import {
   ADMIN_ALL_PERMISSIONS,
   BLUEPRINT_CONSTRAINTS,
   buildCombinedBarcode,
+  normalizeWarehouseCode,
   PartInput,
   PartRecord,
   PartUnit,
@@ -57,7 +58,7 @@ const EMPTY_FORM: PartInput = {
   unit: 'PCS',
   standardPack: 25,
   rackLocation: 'RAK-A01-01',
-  warehouse: 'WH-AGM01',
+  warehouse: 'LBR1',
 };
 
 export const MasterPartView: React.FC<MasterPartViewProps> = ({
@@ -71,10 +72,9 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   permissions = ADMIN_ALL_PERMISSIONS,
   activeRole = 'ADMIN',
   activeSession,
-  availableWarehouses = STANDARD_WAREHOUSES,
 }) => {
   const isAdmin = (activeSession?.role || activeRole) === 'ADMIN';
-  const userWarehouse = activeSession?.warehouseAssigned || 'WH-AGM01';
+  const userWarehouse = normalizeWarehouseCode(activeSession?.warehouseAssigned);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
@@ -90,22 +90,13 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Extract distinct warehouses for quick filtering & Admin selection
-  const warehouseOptions = Array.from(
-    new Set([
-      ...STANDARD_WAREHOUSES,
-      ...availableWarehouses,
-      userWarehouse,
-      ...parts.map((p) => p.warehouse || 'WH-AGM01'),
-    ])
-  );
-  const distinctWarehouses = Array.from(
-    new Set(parts.map((p) => p.warehouse || 'WH-AGM01'))
-  );
+  // Only the 3 official warehouses: LBR1, SPT1, IDMG
+  const warehouseOptions = STANDARD_WAREHOUSES;
+  const distinctWarehouses = STANDARD_WAREHOUSES;
 
   const filteredParts = parts.filter((part) => {
     const effectiveWh = isAdmin
-      ? part.warehouse || 'WH-AGM01'
+      ? normalizeWarehouseCode(part.warehouse || part.supplier)
       : userWarehouse;
     const matchesWh =
       !isAdmin ||
@@ -170,7 +161,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
       standardPack: part.standardPack,
       rackLocation: part.rackLocation,
       warehouse: isAdmin
-        ? part.warehouse || part.supplier || 'WH-AGM01'
+        ? normalizeWarehouseCode(part.warehouse || part.supplier)
         : userWarehouse,
     });
     setFormError(null);
@@ -490,7 +481,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                 {filteredParts.map((part) => {
                   const isSelected = selectedIds.has(part.id);
                   const wh = isAdmin
-                    ? part.warehouse || part.supplier || 'WH-AGM01'
+                    ? normalizeWarehouseCode(part.warehouse || part.supplier)
                     : userWarehouse;
                   const sc = part.stockCode || part.partNumber;
                   const bc = buildCombinedBarcode(sc, wh);

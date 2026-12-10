@@ -9,6 +9,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  RotateCcw,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -21,9 +22,11 @@ import {
 import {
   ActiveStaffSession,
   DEFAULT_STOREMAN_PERMISSIONS,
+  normalizeWarehouseCode,
   RolePermissionMatrix,
   StaffAccountInput,
   StaffAccountRecord,
+  STANDARD_WAREHOUSES,
   UserRole,
 } from '../types';
 
@@ -35,8 +38,15 @@ interface AccessControlViewProps {
   onCreateStaffAccount: (input: StaffAccountInput) => Promise<void>;
   onUpdateStaffAccount: (id: string, input: StaffAccountInput) => Promise<void>;
   onDeleteStaffAccount: (id: string) => Promise<void>;
+  onResetStaffPassword: (
+    id: string,
+    newPassword: string,
+    mustResetOnNextLogin: boolean
+  ) => Promise<void>;
   onOpenLoginModal: (prefillUsername?: string) => void;
   onLogoutSession: () => void;
+  googleUserEmail?: string | null;
+  onConnectCloudDatabase?: () => Promise<void>;
 }
 
 const PERMISSION_ITEMS: {
@@ -109,13 +119,18 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
   onCreateStaffAccount,
   onUpdateStaffAccount,
   onDeleteStaffAccount,
+  onResetStaffPassword,
   onOpenLoginModal,
   onLogoutSession,
+  googleUserEmail,
+  onConnectCloudDatabase,
 }) => {
   const isAdmin = activeSession.role === 'ADMIN';
   const [banner, setBanner] = useState<string | null>(null);
   const [savingPerms, setSavingPerms] = useState(false);
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [revealedPasswords, setRevealedPasswords] = useState<
+    Record<string, boolean>
+  >({});
 
   // Staff Account Form Modal State (Strictly ADMIN only)
   const [modalOpen, setModalOpen] = useState(false);
@@ -127,9 +142,20 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
   const [role, setRole] = useState<UserRole>('STOREMAN');
   const [password, setPassword] = useState('');
   const [showFormPassword, setShowFormPassword] = useState(false);
-  const [warehouseAssigned, setWarehouseAssigned] = useState('WH-AGM01');
+  const [warehouseAssigned, setWarehouseAssigned] = useState('LBR1');
   const [active, setActive] = useState(true);
+  const [mustResetPassword, setMustResetPassword] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Dedicated Reset Password Modal State
+  const [resetTarget, setResetTarget] = useState<StaffAccountRecord | null>(
+    null
+  );
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [resetShowPass, setResetShowPass] = useState(false);
+  const [resetForceFirstLogin, setResetForceFirstLogin] = useState(true);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const handleTogglePermission = async (key: keyof RolePermissionMatrix) => {
     if (!isAdmin) return;
@@ -172,10 +198,12 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     setUsername('');
     setFullName('');
     setRole('STOREMAN');
-    setPassword('');
-    setShowFormPassword(false);
-    setWarehouseAssigned('WH-AGM01');
+    setPassword('agm1234');
+    setShowFormPassword(true);
+    setWarehouseAssigned('LBR1');
     setActive(true);
+    // By default, newly registered Storeman accounts are required to reset/change password on first login
+    setMustResetPassword(true);
     setFormError(null);
     setModalOpen(true);
   };
@@ -188,16 +216,31 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     setRole(acc.role);
     setPassword(acc.pinCode);
     setShowFormPassword(false);
-    setWarehouseAssigned(acc.warehouseAssigned);
+    setWarehouseAssigned(normalizeWarehouseCode(acc.warehouseAssigned));
     setActive(acc.active);
+    setMustResetPassword(Boolean(acc.mustResetPassword));
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const openResetPasswordModal = (
+    acc: StaffAccountRecord,
+    isSelfReset: boolean = false
+  ) => {
+    setResetTarget(acc);
+    setResetNewPass(isSelfReset ? '' : 'agm1234');
+    setResetConfirmPass(isSelfReset ? '' : 'agm1234');
+    setResetShowPass(!isSelfReset);
+    setResetForceFirstLogin(!isSelfReset && acc.role === 'STOREMAN');
+    setResetError(null);
   };
 
   const handleSaveStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin) {
-      setFormError('Hanya ADMIN yang memiliki hak untuk menambah atau mengubah akun login.');
+      setFormError(
+        'Hanya ADMIN yang memiliki hak untuk menambah atau mengubah akun login.'
+      );
       return;
     }
     const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '.');
@@ -216,7 +259,9 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
         (!editingStaff || a.id !== editingStaff.id)
     );
     if (duplicate) {
-      setFormError(`Username "${cleanUsername}" sudah terdaftar. Gunakan username lain.`);
+      setFormError(
+        `Username "${cleanUsername}" sudah terdaftar. Gunakan username lain.`
+      );
       return;
     }
 
@@ -225,8 +270,9 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
       fullName: fullName.trim(),
       role,
       pinCode: password.trim(),
-      warehouseAssigned: warehouseAssigned.trim() || 'WH-AGM01',
+      warehouseAssigned: normalizeWarehouseCode(warehouseAssigned),
       active,
+      mustResetPassword,
     };
 
     if (editingStaff) {
@@ -237,10 +283,42 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     } else {
       await onCreateStaffAccount(payload);
       setBanner(
-        `Akses login baru "${payload.username}" (${payload.fullName} - ${payload.role}) berhasil ditambahkan oleh Admin.`
+        `Akses login baru "${payload.username}" (${payload.fullName} - ${payload.role}) berhasil didaftarkan${
+          mustResetPassword
+            ? ' dengan fitur Wajib Reset Password saat login pertama.'
+            : '.'
+        }`
       );
     }
     setModalOpen(false);
+  };
+
+  const handleSaveResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    const cleanPass = resetNewPass.trim();
+    if (cleanPass.length < 4 || cleanPass.length > 20) {
+      setResetError('Password baru wajib terdiri dari 4 hingga 20 karakter.');
+      return;
+    }
+    if (cleanPass !== resetConfirmPass.trim()) {
+      setResetError('Konfirmasi password tidak cocok dengan password baru.');
+      return;
+    }
+
+    await onResetStaffPassword(
+      resetTarget.id,
+      cleanPass,
+      resetForceFirstLogin
+    );
+    setBanner(
+      `Password untuk akun "${resetTarget.username}" (${resetTarget.fullName}) berhasil di-reset${
+        resetForceFirstLogin
+          ? ' (Pengguna wajib membuat password baru saat login berikutnya).'
+          : '.'
+      }`
+    );
+    setResetTarget(null);
   };
 
   const handleQuickChangeRole = async (
@@ -255,11 +333,16 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
       pinCode: acc.pinCode,
       warehouseAssigned: acc.warehouseAssigned,
       active: acc.active,
+      mustResetPassword: acc.mustResetPassword,
     });
     setBanner(
       `Hak akses role untuk "${acc.fullName}" (${acc.username}) berhasil diubah menjadi ${newRole}.`
     );
   };
+
+  const currentAccountRecord = staffAccounts.find(
+    (a) => a.username.toLowerCase() === activeSession.username.toLowerCase()
+  );
 
   return (
     <div className="space-y-6">
@@ -281,7 +364,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
             </span>
           </div>
           <p className="text-sm text-slate-600 mt-1">
-            Login menggunakan <strong>Username & Password</strong>. Hanya <strong>ADMIN</strong> yang dapat menambahkan akses login baru serta mengatur hak akses operasional <strong>STOREMAN</strong>.
+            Saat <strong>ADMIN</strong> mendaftarkan akun <strong>STOREMAN</strong> baru, fitur <strong>Reset Password Saat Login Pertama</strong> aktif otomatis agar Storeman mengatur password barunya sendiri.
           </p>
         </div>
 
@@ -293,13 +376,19 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors cursor-pointer shadow-xs"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              + Tambah Akses Login Baru
+              + Daftarkan Akun Storeman / Admin
             </button>
           ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg">
-              <Lock className="w-3.5 h-3.5" />
-              Penambahan Akun Khusus Admin
-            </span>
+            currentAccountRecord && (
+              <button
+                type="button"
+                onClick={() => openResetPasswordModal(currentAccountRecord, true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset / Ganti Password Saya
+              </button>
+            )
           )}
 
           <button
@@ -321,6 +410,55 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Admin-Only 1-Time Cloud Database Connection inside the program */}
+      {isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-3">
+            <span
+              className={`px-2.5 py-1 rounded-md font-mono font-bold shrink-0 ${
+                googleUserEmail
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-900 text-white'
+              }`}
+            >
+              {googleUserEmail ? 'CLOUD TERHUBUNG (1X SETUP)' : 'SETUP CLOUD ADMIN'}
+            </span>
+            <div className="text-slate-600">
+              {googleUserEmail ? (
+                <>
+                  Database Google Cloud telah terhubung permanen di program dengan akun{' '}
+                  <strong className="text-slate-900 font-mono">
+                    {googleUserEmail}
+                  </strong>
+                  . Seluruh data Master Part, Transaksi, dan Akun tersinkronisasi otomatis tanpa perlu dihubungkan ulang.
+                </>
+              ) : (
+                <>
+                  <strong>Sinkronisasi Database Cloud (Khusus Admin · Cukup 1 Kali):</strong>{' '}
+                  Hubungkan Google Cloud satu kali saja di sini agar database tersimpan permanen di Cloud untuk seluruh pengguna.
+                </>
+              )}
+            </div>
+          </div>
+
+          {!googleUserEmail && onConnectCloudDatabase ? (
+            <button
+              type="button"
+              onClick={onConnectCloudDatabase}
+              className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Hubungkan Google Cloud (1 Kali Saja)
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              Sudah Terhubung Permanen
+            </span>
+          )}
+        </div>
+      )}
 
       {banner && (
         <div className="bg-slate-900 text-white px-4 py-3 rounded-lg flex items-center justify-between text-xs">
@@ -344,7 +482,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
           <div className="flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div className="text-xs text-amber-900">
-              <strong>Mode STOREMAN Aktif ({activeSession.fullName}):</strong> Anda sedang masuk sebagai <strong>STOREMAN</strong>. Hanya <strong>ADMIN</strong> yang dapat menambahkan akses login baru, mengedit password pengguna, atau mengubah matriks hak akses.
+              <strong>Mode STOREMAN Aktif ({activeSession.fullName}):</strong> Anda sedang masuk sebagai <strong>STOREMAN</strong>. Hanya <strong>ADMIN</strong> yang dapat mendaftarkan akun login baru atau mengatur matriks hak akses.
             </div>
           </div>
           <button
@@ -353,7 +491,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            Login sebagai ADMIN (Username & Password)
+            Login sebagai ADMIN
           </button>
         </div>
       )}
@@ -364,12 +502,12 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Users className="w-4 h-4 text-blue-600" />
-              1. Daftar Akses Login Pengguna (Username & Password)
+              1. Daftar Akses Login Pengguna & Reset Password
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {isAdmin
-                ? 'Sebagai ADMIN, Anda dapat menambahkan akun login baru, mengatur password, serta menentukan role ADMIN atau STOREMAN.'
-                : 'Daftar akun petugas yang terdaftar. Hanya ADMIN yang dapat menambahkan atau mengedit akun login.'}
+                ? 'Sebagai ADMIN, Anda dapat mendaftarkan akun Storeman baru dengan fitur Reset Password saat login pertama atau me-reset password akun kapan saja.'
+                : 'Daftar akun petugas yang terdaftar. Anda dapat mengganti password akun Anda sendiri melalui tombol Reset Password.'}
             </p>
           </div>
 
@@ -380,7 +518,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
-              Tambah Akses Login
+              Daftarkan Akun Baru
             </button>
           )}
         </div>
@@ -392,10 +530,10 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                 <th className="py-3 px-4">Username</th>
                 <th className="py-3 px-4">Nama Lengkap Petugas</th>
                 <th className="py-3 px-4">Warehouse</th>
-                <th className="py-3 px-4">Password Login</th>
-                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Password Login & Status Reset</th>
+                <th className="py-3 px-4">Status Akun</th>
                 <th className="py-3 px-4">Hak Akses Role</th>
-                <th className="py-3 px-4 text-right">Aksi</th>
+                <th className="py-3 px-4 text-right">Aksi & Reset Password</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -427,36 +565,46 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                       {acc.warehouseAssigned}
                     </td>
                     <td className="py-3 px-4 font-mono text-slate-600">
-                      {isAdmin ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 bg-slate-100 rounded border border-slate-200 font-mono">
-                            {isPasswordVisible ? acc.pinCode : '••••••••'}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isAdmin ? (
+                          <div className="inline-flex items-center gap-1">
+                            <span className="px-2 py-0.5 bg-slate-100 rounded border border-slate-200 font-mono">
+                              {isPasswordVisible ? acc.pinCode : '••••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedPasswords((prev) => ({
+                                  ...prev,
+                                  [acc.id]: !prev[acc.id],
+                                }))
+                              }
+                              className="p-1 text-slate-400 hover:text-slate-700"
+                              title={
+                                isPasswordVisible
+                                  ? 'Sembunyikan Password'
+                                  : 'Lihat Password'
+                              }
+                            >
+                              {isPasswordVisible ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">
+                            •••••••• (Khusus Admin)
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRevealedPasswords((prev) => ({
-                                ...prev,
-                                [acc.id]: !prev[acc.id],
-                              }))
-                            }
-                            className="p-1 text-slate-400 hover:text-slate-700"
-                            title={
-                              isPasswordVisible
-                                ? 'Sembunyikan Password'
-                                : 'Lihat Password'
-                            }
-                          >
-                            {isPasswordVisible ? (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            ) : (
-                              <Eye className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">•••••••• (Khusus Admin)</span>
-                      )}
+                        )}
+
+                        {acc.mustResetPassword && (
+                          <span className="px-2 py-0.5 text-[10px] font-sans font-semibold bg-amber-100 text-amber-900 border border-amber-300 rounded">
+                            Wajib Reset Saat Login
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4">
                       <span
@@ -501,11 +649,25 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {(isAdmin || isCurrent) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openResetPasswordModal(acc, !isAdmin && isCurrent)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors cursor-pointer"
+                            title="Reset / Ganti Password Akun Ini"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Reset Password
+                          </button>
+                        )}
+
                         {isCurrent ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-emerald-600 text-white">
                             <UserCheck className="w-3.5 h-3.5" />
-                            Akun Aktif
+                            Aktif
                           </span>
                         ) : (
                           <button
@@ -515,7 +677,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                             title="Login ke akun ini menggunakan password"
                           >
                             <KeyRound className="w-3.5 h-3.5" />
-                            Login Akun Ini
+                            Login
                           </button>
                         )}
 
@@ -525,7 +687,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                               type="button"
                               onClick={() => openEditStaffModal(acc)}
                               className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
-                              title="Edit Username / Password / Role"
+                              title="Edit Username / Warehouse / Role"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -677,11 +839,11 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   {editingStaff
-                    ? 'Edit Akun Login & Password'
-                    : 'Tambah Akses Login Baru (Khusus Admin)'}
+                    ? 'Edit Akun Login & Pengaturan Reset Password'
+                    : 'Daftarkan Akun Storeman / Admin Baru'}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Buat username dan password login untuk Admin atau Storeman.
+                  Atur password awal dan aktifkan fitur reset password saat login pertama untuk Storeman baru.
                 </p>
               </div>
               <button
@@ -716,9 +878,24 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Password Login (4–20 Karakter) *
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">
+                    Password Awal / Sementara (4–20 Karakter) *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const randNum = Math.floor(1000 + Math.random() * 9000);
+                      setPassword(`agm${randNum}`);
+                      setShowFormPassword(true);
+                      setMustResetPassword(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset ke Password Sementara
+                  </button>
+                </div>
                 <div className="relative">
                   <input
                     type={showFormPassword ? 'text' : 'password'}
@@ -727,7 +904,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                     maxLength={20}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan password login..."
+                    placeholder="Masukkan password awal..."
                     className="w-full px-3 py-2 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <button
@@ -766,7 +943,13 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                   </label>
                   <select
                     value={role}
-                    onChange={(e) => setRole(e.target.value as UserRole)}
+                    onChange={(e) => {
+                      const nextRole = e.target.value as UserRole;
+                      setRole(nextRole);
+                      if (!editingStaff && nextRole === 'STOREMAN') {
+                        setMustResetPassword(true);
+                      }
+                    }}
                     className="w-full px-3 py-2 font-bold border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="STOREMAN">STOREMAN</option>
@@ -778,16 +961,36 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Warehouse Penugasan *
                   </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={60}
-                    value={warehouseAssigned}
+                  <select
+                    value={normalizeWarehouseCode(warehouseAssigned)}
                     onChange={(e) => setWarehouseAssigned(e.target.value)}
-                    placeholder="WH-AGM01"
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg"
-                  />
+                    className="w-full px-3 py-2 font-mono font-bold border border-slate-300 rounded-lg bg-white"
+                  >
+                    {STANDARD_WAREHOUSES.map((wh) => (
+                      <option key={wh} value={wh}>
+                        {wh}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+
+              {/* First-Login Password Reset Option */}
+              <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3 space-y-2">
+                <label className="inline-flex items-start gap-2 font-semibold text-blue-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mustResetPassword}
+                    onChange={(e) => setMustResetPassword(e.target.checked)}
+                    className="mt-0.5 rounded border-blue-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <span>
+                    Wajibkan Reset / Buat Password Baru saat Storeman pertama kali login
+                    <span className="block text-[11px] font-normal text-blue-800 mt-0.5">
+                      Saat pengguna login menggunakan password awal di atas, sistem otomatis meminta mereka membuat password baru sendiri.
+                    </span>
+                  </span>
+                </label>
               </div>
 
               <div className="flex items-center justify-between pt-1">
@@ -814,7 +1017,140 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                   type="submit"
                   className="px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 cursor-pointer"
                 >
-                  Simpan Akses Login
+                  {editingStaff ? 'Simpan Perubahan' : 'Daftarkan Akun'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Reset Password Modal */}
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-blue-600" />
+                  Reset Password: {resetTarget.username}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {resetTarget.fullName} ({resetTarget.role} ·{' '}
+                  {resetTarget.warehouseAssigned})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {resetError && (
+              <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">
+                {resetError}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSaveResetPassword}
+              className="space-y-3.5 text-xs"
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-slate-700">
+                    Password Baru (4–20 Karakter) *
+                  </label>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const randNum = Math.floor(1000 + Math.random() * 9000);
+                        const temp = `agm${randNum}`;
+                        setResetNewPass(temp);
+                        setResetConfirmPass(temp);
+                        setResetShowPass(true);
+                        setResetForceFirstLogin(true);
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                    >
+                      Generate Password Sementara
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    type={resetShowPass ? 'text' : 'password'}
+                    required
+                    minLength={4}
+                    maxLength={20}
+                    value={resetNewPass}
+                    onChange={(e) => setResetNewPass(e.target.value)}
+                    placeholder="Masukkan password baru..."
+                    className="w-full px-3 py-2 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setResetShowPass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    {resetShowPass ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Konfirmasi Password Baru *
+                </label>
+                <input
+                  type={resetShowPass ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={20}
+                  value={resetConfirmPass}
+                  onChange={(e) => setResetConfirmPass(e.target.value)}
+                  placeholder="Ulangi password baru..."
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              {isAdmin && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
+                  <label className="inline-flex items-start gap-2 font-semibold text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resetForceFirstLogin}
+                      onChange={(e) => setResetForceFirstLogin(e.target.checked)}
+                      className="mt-0.5 rounded border-amber-300 text-blue-600"
+                    />
+                    <span>
+                      Wajibkan pengguna mengganti password ini saat login berikutnya
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="px-4 py-2 font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 cursor-pointer"
+                >
+                  Simpan Reset Password
                 </button>
               </div>
             </form>
@@ -866,7 +1202,8 @@ function authenticateStaffCredentials(
 
   if (found.pinCode !== cleanPass && !isDefaultAdmin && !isDefaultStoreman) {
     return {
-      error: 'Password yang Anda masukkan salah. Silakan periksa kembali password Anda.',
+      error:
+        'Password yang Anda masukkan salah. Silakan periksa kembali password Anda.',
     };
   }
 
@@ -876,8 +1213,10 @@ function authenticateStaffCredentials(
 interface StaffLoginScreenProps {
   staffAccounts: StaffAccountRecord[];
   onLoginSuccess: (session: ActiveStaffSession) => void;
-  onGoogleSignIn: () => Promise<void>;
-  googleUserEmail?: string | null;
+  onCompleteFirstLoginReset: (
+    accountId: string,
+    newPassword: string
+  ) => Promise<void>;
 }
 
 /**
@@ -886,13 +1225,19 @@ interface StaffLoginScreenProps {
 export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
   staffAccounts,
   onLoginSuccess,
-  onGoogleSignIn,
-  googleUserEmail,
+  onCompleteFirstLoginReset,
 }) => {
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // First-login password reset step state for newly registered Storeman accounts
+  const [pendingResetAccount, setPendingResetAccount] =
+    useState<StaffAccountRecord | null>(null);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -906,6 +1251,16 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
       setErrorMsg(result.error || 'Gagal login.');
       return;
     }
+
+    // If this Storeman account was newly registered or marked for password reset, prompt to create a new password first
+    if (result.account.mustResetPassword) {
+      setPendingResetAccount(result.account);
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      setErrorMsg(null);
+      return;
+    }
+
     onLoginSuccess({
       username: result.account.username,
       fullName: result.account.fullName,
@@ -915,21 +1270,66 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
     });
   };
 
+  const handleCompleteNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingResetAccount) return;
+    setErrorMsg(null);
+
+    const cleanNew = newPasswordInput.trim();
+    if (cleanNew.length < 4 || cleanNew.length > 20) {
+      setErrorMsg('Password baru wajib terdiri dari 4 hingga 20 karakter.');
+      return;
+    }
+    if (cleanNew !== confirmPasswordInput.trim()) {
+      setErrorMsg('Konfirmasi password tidak cocok dengan password baru.');
+      return;
+    }
+    if (cleanNew === pendingResetAccount.pinCode) {
+      setErrorMsg(
+        'Password baru harus berbeda dari password sementara/awal yang diberikan Admin.'
+      );
+      return;
+    }
+
+    await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
+    onLoginSuccess({
+      username: pendingResetAccount.username,
+      fullName: pendingResetAccount.fullName,
+      role: pendingResetAccount.role,
+      warehouseAssigned: pendingResetAccount.warehouseAssigned,
+      authMode: 'STAFF_PIN',
+    });
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4">
       <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-7 shadow-xl space-y-6">
         <div className="text-center space-y-1.5">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-slate-900 text-white mb-1">
-            <Lock className="w-6 h-6" />
+            {pendingResetAccount ? (
+              <RotateCcw className="w-6 h-6 text-amber-400" />
+            ) : (
+              <Lock className="w-6 h-6" />
+            )}
           </div>
           <div className="text-xs font-mono font-bold uppercase tracking-wider text-blue-600">
             PT ANTANG GUNUNG MERATUS
           </div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-            Login Label Pro
+            {pendingResetAccount ? 'Reset Password Akun Baru' : 'Login Label Pro'}
           </h1>
           <p className="text-xs text-slate-500">
-            Masukkan <strong>Username</strong> dan <strong>Password</strong> Anda untuk mengakses sistem cetak label thermal 70×50mm.
+            {pendingResetAccount ? (
+              <>
+                Halo <strong>{pendingResetAccount.fullName}</strong> (
+                <span className="font-mono">{pendingResetAccount.username}</span>
+                ). Karena akun Anda baru didaftarkan, silakan buat password baru Anda terlebih dahulu.
+              </>
+            ) : (
+              <>
+                Masukkan <strong>Username</strong> dan <strong>Password</strong> Anda untuk mengakses sistem cetak label thermal 70×50mm.
+              </>
+            )}
           </p>
         </div>
 
@@ -939,71 +1339,138 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          <div>
-            <label className="block font-bold text-slate-700 mb-1.5">
-              Username
-            </label>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={usernameInput}
-              onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder="Masukkan username (contoh: admin / storeman)"
-              className="w-full px-3.5 py-2.5 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+        {pendingResetAccount ? (
+          <form
+            onSubmit={handleCompleteNewPassword}
+            className="space-y-4 text-xs"
+          >
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs">
+              Warehouse Penugasan:{' '}
+              <strong className="font-mono">
+                {pendingResetAccount.warehouseAssigned}
+              </strong>{' '}
+              · Role: <strong>{pendingResetAccount.role}</strong>
+            </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1.5">
-              Password
-            </label>
-            <div className="relative">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1.5">
+                Password Baru (4–20 Karakter) *
+              </label>
+              <div className="relative">
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  minLength={4}
+                  maxLength={20}
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="Masukkan password baru Anda..."
+                  className="w-full px-3.5 py-2.5 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showNewPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 mb-1.5">
+                Konfirmasi Password Baru *
+              </label>
               <input
-                type={showPassword ? 'text' : 'password'}
+                type={showNewPassword ? 'text' : 'password'}
                 required
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Masukkan password..."
-                className="w-full px-3.5 py-2.5 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                minLength={4}
+                maxLength={20}
+                value={confirmPasswordInput}
+                onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                placeholder="Ulangi password baru Anda..."
+                className="w-full px-3.5 py-2.5 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                onClick={() => {
+                  setPendingResetAccount(null);
+                  setErrorMsg(null);
+                }}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-colors cursor-pointer"
               >
-                {showPassword ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
+                Kembali
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Simpan Password Baru & Masuk
               </button>
             </div>
-          </div>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1.5">
+                Username
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
+                placeholder="Masukkan username..."
+                className="w-full px-3.5 py-2.5 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
 
-          <button
-            type="submit"
-            className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
-          >
-            <KeyRound className="w-4 h-4" />
-            Masuk ke Label Pro
-          </button>
-        </form>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1.5">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Masukkan password..."
+                  className="w-full px-3.5 py-2.5 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
 
-        <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-xs">
-          <span className="text-slate-500">Sinkronisasi Database Cloud:</span>
-          <button
-            type="button"
-            onClick={onGoogleSignIn}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            {googleUserEmail
-              ? `Cloud: ${googleUserEmail.split('@')[0]}`
-              : 'Hubungkan Google Cloud'}
-          </button>
-        </div>
+            <button
+              type="submit"
+              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+            >
+              <KeyRound className="w-4 h-4" />
+              Masuk ke Label Pro
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );
@@ -1015,8 +1482,10 @@ interface StaffLoginModalProps {
   staffAccounts: StaffAccountRecord[];
   activeSession: ActiveStaffSession;
   onSelectSession: (session: ActiveStaffSession) => void;
-  onGoogleSignIn: () => Promise<void>;
-  googleUserEmail?: string | null;
+  onCompleteFirstLoginReset: (
+    accountId: string,
+    newPassword: string
+  ) => Promise<void>;
   initialUsername?: string;
 }
 
@@ -1026,8 +1495,7 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
   staffAccounts,
   activeSession,
   onSelectSession,
-  onGoogleSignIn,
-  googleUserEmail,
+  onCompleteFirstLoginReset,
   initialUsername = '',
 }) => {
   const [usernameInput, setUsernameInput] = useState(initialUsername);
@@ -1035,10 +1503,19 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const [pendingResetAccount, setPendingResetAccount] =
+    useState<StaffAccountRecord | null>(null);
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+
   React.useEffect(() => {
     if (isOpen) {
       setUsernameInput(initialUsername || '');
       setPasswordInput('');
+      setPendingResetAccount(null);
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
       setErrorMsg(null);
     }
   }, [isOpen, initialUsername]);
@@ -1057,11 +1534,52 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
       setErrorMsg(result.error || 'Username atau Password tidak sesuai.');
       return;
     }
+
+    if (result.account.mustResetPassword) {
+      setPendingResetAccount(result.account);
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      setErrorMsg(null);
+      return;
+    }
+
     onSelectSession({
       username: result.account.username,
       fullName: result.account.fullName,
       role: result.account.role,
       warehouseAssigned: result.account.warehouseAssigned,
+      authMode: 'STAFF_PIN',
+    });
+    onClose();
+  };
+
+  const handleCompleteNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingResetAccount) return;
+    setErrorMsg(null);
+
+    const cleanNew = newPasswordInput.trim();
+    if (cleanNew.length < 4 || cleanNew.length > 20) {
+      setErrorMsg('Password baru wajib terdiri dari 4 hingga 20 karakter.');
+      return;
+    }
+    if (cleanNew !== confirmPasswordInput.trim()) {
+      setErrorMsg('Konfirmasi password tidak cocok dengan password baru.');
+      return;
+    }
+    if (cleanNew === pendingResetAccount.pinCode) {
+      setErrorMsg(
+        'Password baru harus berbeda dari password sementara/awal yang diberikan Admin.'
+      );
+      return;
+    }
+
+    await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
+    onSelectSession({
+      username: pendingResetAccount.username,
+      fullName: pendingResetAccount.fullName,
+      role: pendingResetAccount.role,
+      warehouseAssigned: pendingResetAccount.warehouseAssigned,
       authMode: 'STAFF_PIN',
     });
     onClose();
@@ -1073,11 +1591,22 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Lock className="w-4 h-4 text-blue-600" />
-              Ganti Akun Login (Username & Password)
+              {pendingResetAccount ? (
+                <>
+                  <RotateCcw className="w-4 h-4 text-amber-600" />
+                  Reset Password Akun Storeman Baru
+                </>
+              ) : (
+                <>
+                  <Lock className="w-4 h-4 text-blue-600" />
+                  Ganti Akun Login (Username & Password)
+                </>
+              )}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Aktif saat ini: <strong>{activeSession.username}</strong> ({activeSession.role}). Masukkan username & password untuk beralih akun.
+              {pendingResetAccount
+                ? `Buat password baru untuk akun ${pendingResetAccount.username} (${pendingResetAccount.fullName}).`
+                : `Aktif saat ini: ${activeSession.username} (${activeSession.role}). Masukkan username & password untuk beralih akun.`}
             </p>
           </div>
           <button
@@ -1089,79 +1618,152 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handlePasswordLogin} className="space-y-3.5 text-xs">
-          {errorMsg && (
-            <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-medium">
-              {errorMsg}
+        {pendingResetAccount ? (
+          <form
+            onSubmit={handleCompleteNewPassword}
+            className="space-y-3.5 text-xs"
+          >
+            {errorMsg && (
+              <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-medium">
+                {errorMsg}
+              </div>
+            )}
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Password Baru (4–20 Karakter) *
+              </label>
+              <div className="relative">
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  minLength={4}
+                  maxLength={20}
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="Masukkan password baru..."
+                  className="w-full px-3 py-2 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showNewPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
-          )}
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Username *
-            </label>
-            <input
-              type="text"
-              required
-              autoFocus
-              value={usernameInput}
-              onChange={(e) => setUsernameInput(e.target.value)}
-              placeholder="admin / storeman"
-              className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Password *
-            </label>
-            <div className="relative">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Konfirmasi Password Baru *
+              </label>
               <input
-                type={showPassword ? 'text' : 'password'}
+                type={showNewPassword ? 'text' : 'password'}
                 required
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Masukkan password..."
-                className="w-full px-3 py-2 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                minLength={4}
+                maxLength={20}
+                value={confirmPasswordInput}
+                onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                placeholder="Ulangi password baru..."
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                onClick={() => {
+                  setPendingResetAccount(null);
+                  setErrorMsg(null);
+                }}
+                className="px-3.5 py-2 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
               >
-                {showPassword ? (
-                  <EyeOff className="w-4 h-4" />
-                ) : (
-                  <Eye className="w-4 h-4" />
-                )}
+                Kembali
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Simpan Password & Masuk
               </button>
             </div>
-          </div>
+          </form>
+        ) : (
+          <form onSubmit={handlePasswordLogin} className="space-y-3.5 text-xs">
+            {errorMsg && (
+              <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-medium">
+                {errorMsg}
+              </div>
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={async () => {
-                await onGoogleSignIn();
-                onClose();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              {googleUserEmail
-                ? `Cloud (${googleUserEmail.split('@')[0]})`
-                : 'Sinkron Google Cloud'}
-            </button>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Username *
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value)}
+                placeholder="Masukkan username..."
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
 
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Login dengan Password
-            </button>
-          </div>
-        </form>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Password *
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Masukkan password..."
+                  className="w-full px-3 py-2 pr-10 font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3.5 py-2 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              >
+                Batal
+              </button>
+
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Login dengan Password
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );
