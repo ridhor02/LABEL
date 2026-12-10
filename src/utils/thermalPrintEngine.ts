@@ -420,10 +420,10 @@ export async function downloadLabelAs300DpiPng(
 
   y += row3H;
 
-  // 4. Row 4: WAREHOUSE | QTY / ISI | NO. LOT
+  // 4. Row 4: WAREHOUSE | QTY / ISI | NO DOCUMENT NUMBER
   const row4H = 72;
-  const col1W = Math.round(frameW * 0.41);
-  const col2W = Math.round(frameW * 0.26);
+  const col1W = Math.round(frameW * 0.36);
+  const col2W = Math.round(frameW * 0.25);
 
   ctx.beginPath();
   ctx.moveTo(frameLeft + col1W, y);
@@ -437,10 +437,11 @@ export async function downloadLabelAs300DpiPng(
   ctx.font = '800 15px "JetBrains Mono", monospace';
   drawThermalText(ctx, 'WAREHOUSE', padX, y + 20, subTextStroke);
   drawThermalText(ctx, 'QTY / ISI', frameLeft + col1W + 12, y + 20, subTextStroke);
+  ctx.font = '800 13.5px "JetBrains Mono", monospace';
   drawThermalText(
     ctx,
-    'NO. LOT / BATCH',
-    frameLeft + col1W + col2W + 12,
+    'NO DOCUMENT NUMBER',
+    frameLeft + col1W + col2W + 10,
     y + 20,
     subTextStroke
   );
@@ -448,7 +449,7 @@ export async function downloadLabelAs300DpiPng(
   ctx.font = '900 26px "JetBrains Mono", monospace';
   drawThermalText(
     ctx,
-    (settings.showSupplier ? item.warehouse : '-').slice(0, 14),
+    (settings.showSupplier ? item.warehouse : '-').slice(0, 12),
     padX,
     y + 56,
     mainTextStroke
@@ -463,8 +464,8 @@ export async function downloadLabelAs300DpiPng(
   ctx.font = '900 22px "JetBrains Mono", monospace';
   drawThermalText(
     ctx,
-    item.lotNumber.slice(0, 15),
-    frameLeft + col1W + col2W + 12,
+    item.lotNumber.slice(0, 16),
+    frameLeft + col1W + col2W + 10,
     y + 55,
     mainTextStroke
   );

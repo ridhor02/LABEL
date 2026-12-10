@@ -297,7 +297,6 @@
         "warehouseAssigned",
         "active",
         "ownerId",
-        "createdAt",
         "updatedAt"
       ]
     },

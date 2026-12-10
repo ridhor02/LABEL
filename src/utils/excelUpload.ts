@@ -394,8 +394,18 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
       'Qty Per Label',
     ]);
     const lotNumber =
-      findColumnValue(row, ['lotNumber', 'No Lot', 'Lot', 'Batch', 'Lot No']) ||
-      `LOT-${today.replace(/-/g, '').slice(2)}-0${i + 1}`;
+      findColumnValue(row, [
+        'documentNumber',
+        'No Document Number',
+        'Document Number',
+        'No Dokumen',
+        'Doc No',
+        'lotNumber',
+        'No Lot',
+        'Lot',
+        'Batch',
+        'Lot No',
+      ]) || `DOC-${today.replace(/-/g, '').slice(2)}-0${i + 1}`;
     const rackLocation =
       findColumnValue(row, [
         'rackLocation',
@@ -511,7 +521,7 @@ export function downloadPrintQueueTemplate() {
     'Lokasi Rak': p.rackLocation,
     'Qty Per Label': p.standardPack,
     'Satuan': p.unit,
-    'No Lot': `LOT-2612-A0${idx + 1}`,
+    'No Document Number': `DOC-2612-A0${idx + 1}`,
     'Tanggal': today,
     'Status QC': 'PASSED',
     'Jumlah Copy': idx === 0 ? 3 : 2,

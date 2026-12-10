@@ -227,7 +227,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
           </div>
         </div>
 
-        {/* 4. Middle Data Grid: WAREHOUSE | QTY / ISI | NO. LOT */}
+        {/* 4. Middle Data Grid: WAREHOUSE | QTY / ISI | NO DOCUMENT NUMBER */}
         <div
           style={{
             borderBottom: `${borderPx} solid #000000`,
@@ -236,7 +236,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
         >
           <div
             style={{ borderRight: `${borderPx} solid #000000` }}
-            className="col-span-5 px-[1.2mm] py-[0.4mm] min-w-0"
+            className="col-span-4 px-[1.1mm] py-[0.4mm] min-w-0"
           >
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
@@ -270,12 +270,12 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
             </div>
           </div>
 
-          <div className="col-span-4 px-[1.2mm] py-[0.4mm] min-w-0">
+          <div className="col-span-5 px-[1.1mm] py-[0.4mm] min-w-0">
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[5.4pt] uppercase leading-none"
+              className="font-mono font-extrabold text-[5pt] tracking-tighter uppercase leading-none truncate"
             >
-              NO. LOT / BATCH
+              NO DOCUMENT NUMBER
             </div>
             <div
               style={{ WebkitTextStroke: primaryStroke }}

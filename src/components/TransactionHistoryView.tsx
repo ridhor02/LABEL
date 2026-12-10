@@ -76,7 +76,7 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
       'Jumlah Baris Item': t.totalItems,
       'Total Keping Label': t.totalLabelsPrinted,
       'Part Utama': `${t.primaryPartNumber} - ${t.primaryPartName}`,
-      'No. Lot': t.lotNumber,
+      'No Document Number': t.lotNumber,
       'Ringkasan Item': t.itemsSummary,
       'Waktu Cetak': t.createdAt
         ? t.createdAt.toDate().toLocaleString('id-ID')
@@ -229,7 +229,7 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500">
                   <th className="py-3 px-4">No. Transaksi & Waktu</th>
                   <th className="py-3 px-4">Tipe · No. Referensi · Operator</th>
-                  <th className="py-3 px-4">Ringkasan Item Part & Lot</th>
+                  <th className="py-3 px-4">Ringkasan Item Part & No Document Number</th>
                   <th className="py-3 px-4">Ukuran Thermal</th>
                   <th className="py-3 px-4 text-right">Total Cetak</th>
                   <th className="py-3 px-4 text-right">Aksi</th>
@@ -279,7 +279,7 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
                           {trx.itemsSummary}
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums">
-                          Lot: {trx.lotNumber} · Lokasi: {trx.rackLocation}
+                          No Document Number: {trx.lotNumber} · Lokasi: {trx.rackLocation}
                         </div>
                       </td>
 

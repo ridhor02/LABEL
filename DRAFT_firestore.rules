@@ -155,7 +155,6 @@ service cloud.firestore {
         'warehouseAssigned',
         'active',
         'ownerId',
-        'createdAt',
         'updatedAt'
       ]) &&
       data.keys().hasOnly([
@@ -181,7 +180,7 @@ service cloud.firestore {
       (!('activeSessionToken' in data) || (data.activeSessionToken is string && data.activeSessionToken.size() >= 1 && data.activeSessionToken.size() <= 120)) &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
       data.ownerId == request.auth.uid &&
-      data.createdAt is timestamp &&
+      (!('createdAt' in data) || data.createdAt is timestamp) &&
       data.updatedAt is timestamp;
     }
 
@@ -271,12 +270,12 @@ service cloud.firestore {
       allow get: if isSignedIn() && isEmailVerified() && isValidId(staffId) && existing().ownerId == request.auth.uid;
       allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
       allow create: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
-        incoming().createdAt == request.time &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time) &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
         existing().ownerId == request.auth.uid &&
         incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'username',

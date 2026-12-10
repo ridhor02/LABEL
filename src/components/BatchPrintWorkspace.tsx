@@ -227,7 +227,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       category: 'PT Antang Gunung Meratus',
       unit: found.unit,
       qtyPerLabel: found.standardPack,
-      lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-${String(
+      lotNumber: `DOC-${today.replace(/-/g, '').slice(2)}-${String(
         queue.length + 1
       ).padStart(2, '0')}`,
       rackLocation: found.rackLocation,
@@ -254,7 +254,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       category: 'PT Antang Gunung Meratus',
       unit: 'PCS',
       qtyPerLabel: 25,
-      lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-0${nextNum}`,
+      lotNumber: `DOC-${today.replace(/-/g, '').slice(2)}-0${nextNum}`,
       rackLocation: 'RAK-A01-01',
       warehouse: wh,
       barcodeValue: buildCombinedBarcode(sc, wh),
@@ -1230,11 +1230,12 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
                         <div>
                           <label className="block text-slate-500 mb-0.5">
-                            No. Lot / Batch
+                            No Document Number
                           </label>
                           <input
                             type="text"
                             value={item.lotNumber}
+                            placeholder="Masukkan No Document Number..."
                             onChange={(e) =>
                               updateQueueItem(item.queueId, {
                                 lotNumber: e.target.value,

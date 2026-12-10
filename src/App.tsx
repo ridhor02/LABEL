@@ -638,7 +638,7 @@ export function AppContent() {
         category: part.category,
         unit: part.unit,
         qtyPerLabel: part.standardPack,
-        lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-${String(
+        lotNumber: `DOC-${today.replace(/-/g, '').slice(2)}-${String(
           queue.length + i + 1
         ).padStart(2, '0')}`,
         rackLocation: part.rackLocation,
@@ -732,9 +732,9 @@ export function AppContent() {
           .trim()
           .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX) || 'Komponen',
       lotNumber:
-        (first.lotNumber || 'LOT-01')
+        (first.lotNumber || 'DOC-01')
           .trim()
-          .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.LOT_MAX) || 'LOT-01',
+          .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.LOT_MAX) || 'DOC-01',
       qtyPerLabel: Math.min(
         1000000,
         Math.max(1, Math.round(first.qtyPerLabel || 1))
@@ -1031,16 +1031,26 @@ export function AppContent() {
         ? targetAcc.id
         : `staff_def_${safeUname}_${safeUid}`;
 
+    const rawPin = (targetAcc.pinCode || '1234').trim().slice(0, 20);
+    const validPin = rawPin.length >= 4 ? rawPin : '1234';
+    const validUsername = (targetAcc.username || 'admin').trim().slice(0, 50) || 'admin';
+    const validFullName =
+      (targetAcc.fullName || 'Petugas Gudang AGM').trim().slice(0, 80) ||
+      'Petugas Gudang AGM';
+    const validRole: UserRole =
+      targetAcc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN';
+    const validWarehouse = normalizeWarehouseCode(targetAcc.warehouseAssigned);
+
     const path = `staff_accounts/${docId}`;
     try {
       await setDoc(
         doc(db, 'staff_accounts', docId),
         {
-          username: targetAcc.username.slice(0, 50),
-          fullName: targetAcc.fullName.slice(0, 80),
-          role: targetAcc.role,
-          pinCode: targetAcc.pinCode.slice(0, 20),
-          warehouseAssigned: normalizeWarehouseCode(targetAcc.warehouseAssigned),
+          username: validUsername,
+          fullName: validFullName,
+          role: validRole,
+          pinCode: validPin,
+          warehouseAssigned: validWarehouse,
           active: Boolean(targetAcc.active ?? true),
           mustResetPassword: Boolean(targetAcc.mustResetPassword ?? false),
           activeSessionToken: newToken.slice(0, 120),
