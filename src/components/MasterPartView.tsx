@@ -4,6 +4,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  Lock,
   Plus,
   Printer,
   Search,
@@ -14,12 +15,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActiveStaffSession,
+  ADMIN_ALL_PERMISSIONS,
   BLUEPRINT_CONSTRAINTS,
   buildCombinedBarcode,
   PartInput,
   PartRecord,
   PartUnit,
+  RolePermissionMatrix,
   sanitizePartInput,
+  STANDARD_WAREHOUSES,
+  UserRole,
 } from '../types';
 import {
   DEMO_MASTER_PARTS,
@@ -35,6 +41,10 @@ interface MasterPartViewProps {
   onDeletePart: (id: string) => Promise<void>;
   onBulkCreateParts: (inputs: PartInput[]) => Promise<void>;
   onAddPartsToPrintQueue: (selectedParts: PartRecord[]) => void;
+  permissions?: RolePermissionMatrix;
+  activeRole?: UserRole;
+  activeSession?: ActiveStaffSession;
+  availableWarehouses?: string[];
 }
 
 const UNITS: PartUnit[] = ['PCS', 'BOX', 'SET', 'KG', 'ROLL', 'PACK', 'LTR', 'MTR'];
@@ -58,27 +68,49 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   onDeletePart,
   onBulkCreateParts,
   onAddPartsToPrintQueue,
+  permissions = ADMIN_ALL_PERMISSIONS,
+  activeRole = 'ADMIN',
+  activeSession,
+  availableWarehouses = STANDARD_WAREHOUSES,
 }) => {
+  const isAdmin = (activeSession?.role || activeRole) === 'ADMIN';
+  const userWarehouse = activeSession?.warehouseAssigned || 'WH-AGM01';
+
   const [searchQuery, setSearchQuery] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPart, setEditingPart] = useState<PartRecord | null>(null);
-  const [formData, setFormData] = useState<PartInput>(EMPTY_FORM);
+  const [formData, setFormData] = useState<PartInput>({
+    ...EMPTY_FORM,
+    warehouse: userWarehouse,
+  });
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Extract distinct warehouses for quick filtering
+  // Extract distinct warehouses for quick filtering & Admin selection
+  const warehouseOptions = Array.from(
+    new Set([
+      ...STANDARD_WAREHOUSES,
+      ...availableWarehouses,
+      userWarehouse,
+      ...parts.map((p) => p.warehouse || 'WH-AGM01'),
+    ])
+  );
   const distinctWarehouses = Array.from(
     new Set(parts.map((p) => p.warehouse || 'WH-AGM01'))
   );
 
   const filteredParts = parts.filter((part) => {
+    const effectiveWh = isAdmin
+      ? part.warehouse || 'WH-AGM01'
+      : userWarehouse;
     const matchesWh =
+      !isAdmin ||
       warehouseFilter === 'ALL' ||
-      (part.warehouse || '').toLowerCase() === warehouseFilter.toLowerCase();
+      effectiveWh.toLowerCase() === warehouseFilter.toLowerCase();
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
       !q ||
@@ -86,7 +118,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
       part.partNumber.toLowerCase().includes(q) ||
       part.partName.toLowerCase().includes(q) ||
       part.rackLocation.toLowerCase().includes(q) ||
-      (part.warehouse || '').toLowerCase().includes(q);
+      effectiveWh.toLowerCase().includes(q);
     return matchesWh && matchesSearch;
   });
 
@@ -119,7 +151,10 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
 
   const openCreateModal = () => {
     setEditingPart(null);
-    setFormData(EMPTY_FORM);
+    setFormData({
+      ...EMPTY_FORM,
+      warehouse: userWarehouse,
+    });
     setFormError(null);
     setIsModalOpen(true);
   };
@@ -134,7 +169,9 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
       unit: part.unit,
       standardPack: part.standardPack,
       rackLocation: part.rackLocation,
-      warehouse: part.warehouse || part.supplier || 'WH-AGM01',
+      warehouse: isAdmin
+        ? part.warehouse || part.supplier || 'WH-AGM01'
+        : userWarehouse,
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -163,6 +200,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
 
     const sanitized = sanitizePartInput({
       ...formData,
+      warehouse: isAdmin ? formData.warehouse : userWarehouse,
       partNumber: effectivePartNumber,
       category: 'PT Antang Gunung Meratus',
     });
@@ -195,10 +233,15 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
           'Tidak ditemukan baris data part yang valid di dalam file.'
         );
       } else {
-        const capped = parsed.slice(0, 25);
+        const capped = parsed.slice(0, 25).map((item) => ({
+          ...item,
+          warehouse: isAdmin ? item.warehouse || userWarehouse : userWarehouse,
+        }));
         await onBulkCreateParts(capped);
         setUploadStatus(
-          `Berhasil mengimpor ${capped.length} item Master Part PT Antang Gunung Meratus.`
+          `Berhasil mengimpor ${capped.length} item Master Part PT Antang Gunung Meratus${
+            !isAdmin ? ` (Warehouse otomatis diset ke ${userWarehouse})` : ''
+          }.`
         );
       }
     } catch (err) {
@@ -268,23 +311,31 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
             Format Excel AGM
           </button>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5 text-slate-700" />
-            Upload Excel / CSV
-          </button>
+          {permissions.canCreateMasterPart ? (
+            <>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5 text-slate-700" />
+                Upload Excel / CSV
+              </button>
 
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            Tambah Part Baru
-          </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Tambah Part Baru
+              </button>
+            </>
+          ) : (
+            <span className="px-3 py-2 text-xs font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
+              Mode {activeRole}: Input Part Baru Dibatasi Admin
+            </span>
+          )}
         </div>
       </div>
 
@@ -319,34 +370,41 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
             />
           </div>
 
-          {/* Interactive Warehouse Filter Buttons */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => setWarehouseFilter('ALL')}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                warehouseFilter === 'ALL'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Semua Warehouse ({parts.length})
-            </button>
-            {distinctWarehouses.map((wh) => (
+          {/* Interactive Warehouse Filter / Non-Admin Indicator */}
+          {isAdmin ? (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
               <button
-                key={wh}
                 type="button"
-                onClick={() => setWarehouseFilter(wh)}
-                className={`px-2.5 py-1.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  warehouseFilter === wh
+                onClick={() => setWarehouseFilter('ALL')}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  warehouseFilter === 'ALL'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {wh}
+                Semua Warehouse ({parts.length})
               </button>
-            ))}
-          </div>
+              {distinctWarehouses.map((wh) => (
+                <button
+                  key={wh}
+                  type="button"
+                  onClick={() => setWarehouseFilter(wh)}
+                  className={`px-2.5 py-1.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    warehouseFilter === wh
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {wh}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg shrink-0">
+              <Lock className="w-3.5 h-3.5 text-amber-700" />
+              Warehouse Otomatis Sesuai Login: {userWarehouse}
+            </div>
+          )}
         </div>
 
         {/* Multi-select batch action button */}
@@ -431,7 +489,9 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
               <tbody className="divide-y divide-slate-200 text-xs">
                 {filteredParts.map((part) => {
                   const isSelected = selectedIds.has(part.id);
-                  const wh = part.warehouse || part.supplier || 'WH-AGM01';
+                  const wh = isAdmin
+                    ? part.warehouse || part.supplier || 'WH-AGM01'
+                    : userWarehouse;
                   const sc = part.stockCode || part.partNumber;
                   const bc = buildCombinedBarcode(sc, wh);
 
@@ -474,10 +534,39 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-mono font-semibold text-slate-800">
-                          {wh}
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {isAdmin ? (
+                          <select
+                            value={wh}
+                            onChange={(e) =>
+                              onUpdatePart(part.id, {
+                                stockCode: sc,
+                                partNumber: part.partNumber,
+                                partName: part.partName,
+                                category: part.category,
+                                unit: part.unit,
+                                standardPack: part.standardPack,
+                                rackLocation: part.rackLocation,
+                                warehouse: e.target.value,
+                              })
+                            }
+                            className="font-mono font-bold text-slate-900 bg-white border border-slate-300 rounded px-2 py-0.5 text-xs cursor-pointer"
+                            title="Admin dapat memilih warehouse untuk part ini"
+                          >
+                            {Array.from(
+                              new Set([...warehouseOptions, wh])
+                            ).map((optWh) => (
+                              <option key={optWh} value={optWh}>
+                                {optWh}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="inline-flex items-center gap-1 font-mono font-bold text-amber-950 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                            <span>{wh}</span>
+                            <Lock className="w-3 h-3 text-amber-700" />
+                          </div>
+                        )}
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums mt-0.5">
                           BC: {bc}
                         </div>
                       </td>
@@ -486,31 +575,37 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onAddPartsToPrintQueue([part])}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-                            title="Masukkan ke Antrean Cetak Label 70x50mm"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            + Cetak
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(part)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
-                            title="Edit Part"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeletePart(part.id)}
-                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
-                            title="Hapus Part"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {permissions.canPrintLabels && (
+                            <button
+                              type="button"
+                              onClick={() => onAddPartsToPrintQueue([part])}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                              title="Masukkan ke Antrean Cetak Label 70x50mm"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              + Cetak
+                            </button>
+                          )}
+                          {permissions.canEditMasterPart && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(part)}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                              title="Edit Part"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {permissions.canDeleteMasterPart && (
+                            <button
+                              type="button"
+                              onClick={() => onDeletePart(part.id)}
+                              className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                              title="Hapus Part"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -628,19 +723,35 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Warehouse (Gudang) *
+                    {isAdmin
+                      ? 'Pilih Warehouse (Gudang) *'
+                      : 'Warehouse (Otomatis Sesuai Login) *'}
                   </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={BLUEPRINT_CONSTRAINTS.PART.WAREHOUSE_MAX}
-                    value={formData.warehouse}
-                    onChange={(e) =>
-                      setFormData({ ...formData, warehouse: e.target.value })
-                    }
-                    placeholder="Misal: WH-AGM01"
-                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
-                  />
+                  {isAdmin ? (
+                    <select
+                      value={formData.warehouse}
+                      onChange={(e) =>
+                        setFormData({ ...formData, warehouse: e.target.value })
+                      }
+                      className="w-full px-3 py-2 font-mono font-bold border border-blue-400 rounded-lg bg-white text-slate-900 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      {Array.from(
+                        new Set([...warehouseOptions, formData.warehouse])
+                      ).map((wh) => (
+                        <option key={wh} value={wh}>
+                          {wh}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="w-full px-3 py-2 font-mono font-bold bg-amber-50 border border-amber-300 text-amber-950 rounded-lg flex items-center justify-between">
+                      <span>{userWarehouse}</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-sans font-semibold text-amber-800">
+                        <Lock className="w-3 h-3" />
+                        Sesuai Login
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 

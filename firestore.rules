@@ -145,6 +145,84 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: StaffAccount (/staff_accounts/{staffId})
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll([
+        'username',
+        'fullName',
+        'role',
+        'pinCode',
+        'warehouseAssigned',
+        'active',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'username',
+        'fullName',
+        'role',
+        'pinCode',
+        'warehouseAssigned',
+        'active',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
+      data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
+      data.role is string && (data.role == 'ADMIN' || data.role == 'STOREMAN') &&
+      data.pinCode is string && data.pinCode.size() >= 4 && data.pinCode.size() <= 20 &&
+      data.warehouseAssigned is string && data.warehouseAssigned.size() >= 1 && data.warehouseAssigned.size() <= 60 &&
+      data.active is bool &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.ownerId == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: RolePermissionConfig (/rbac_configs/{configId})
+    function isValidRolePermissionConfig(data) {
+      return data.keys().hasAll([
+        'canPrintLabels',
+        'canUploadExcelQueue',
+        'canChangeThermalSettings',
+        'canViewMasterParts',
+        'canCreateMasterPart',
+        'canEditMasterPart',
+        'canDeleteMasterPart',
+        'canViewTransactions',
+        'canDeleteTransactions',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'canPrintLabels',
+        'canUploadExcelQueue',
+        'canChangeThermalSettings',
+        'canViewMasterParts',
+        'canCreateMasterPart',
+        'canEditMasterPart',
+        'canDeleteMasterPart',
+        'canViewTransactions',
+        'canDeleteTransactions',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.canPrintLabels is bool &&
+      data.canUploadExcelQueue is bool &&
+      data.canChangeThermalSettings is bool &&
+      data.canViewMasterParts is bool &&
+      data.canCreateMasterPart is bool &&
+      data.canEditMasterPart is bool &&
+      data.canDeleteMasterPart is bool &&
+      data.canViewTransactions is bool &&
+      data.canDeleteTransactions is bool &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.ownerId == request.auth.uid &&
+      data.updatedAt is timestamp;
+    }
+
     // Collection: Master Parts
     match /parts/{partId} {
       allow get: if isSignedIn() && isEmailVerified() && isValidId(partId) && existing().ownerId == request.auth.uid;
@@ -182,6 +260,57 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: Staff Accounts (ADMIN & STOREMAN management)
+    match /staff_accounts/{staffId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(staffId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'username',
+            'fullName',
+            'role',
+            'pinCode',
+            'warehouseAssigned',
+            'active',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(staffId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: RBAC Role Permission Configs
+    match /rbac_configs/{configId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(configId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'canPrintLabels',
+            'canUploadExcelQueue',
+            'canChangeThermalSettings',
+            'canViewMasterParts',
+            'canCreateMasterPart',
+            'canEditMasterPart',
+            'canDeleteMasterPart',
+            'canViewTransactions',
+            'canDeleteTransactions',
+            'updatedAt'
+          ])
+        );
+      allow delete: if false;
     }
   }
 }

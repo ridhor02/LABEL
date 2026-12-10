@@ -7,6 +7,7 @@ import {
   Flame,
   Image as ImageIcon,
   Layers,
+  Lock,
   Minus,
   Plus,
   Printer,
@@ -16,9 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActiveStaffSession,
+  ADMIN_ALL_PERMISSIONS,
   buildCombinedBarcode,
   LabelQueueItem,
   PartRecord,
+  RolePermissionMatrix,
+  STANDARD_WAREHOUSES,
   ThermalDarknessLevel,
   ThermalLabelSettings,
   TransactionType,
@@ -47,6 +52,9 @@ interface BatchPrintWorkspaceProps {
     operatorName: string;
     referenceNo: string;
   }) => Promise<string>;
+  permissions?: RolePermissionMatrix;
+  activeSession?: ActiveStaffSession;
+  availableWarehouses?: string[];
 }
 
 const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
@@ -85,10 +93,32 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   settings,
   setSettings,
   onExecutePrintAndSaveTransaction,
+  permissions = ADMIN_ALL_PERMISSIONS,
+  activeSession,
+  availableWarehouses = STANDARD_WAREHOUSES,
 }) => {
+  const isAdmin = (activeSession?.role || 'ADMIN') === 'ADMIN';
+  const userWarehouse = activeSession?.warehouseAssigned || 'WH-AGM01';
+  const [adminDefaultWarehouse, setAdminDefaultWarehouse] = useState<string>(
+    userWarehouse
+  );
+
+  // Build deduplicated list of selectable warehouses for Admin
+  const warehouseOptions = Array.from(
+    new Set([
+      ...STANDARD_WAREHOUSES,
+      ...availableWarehouses,
+      userWarehouse,
+      ...parts.map((p) => p.warehouse).filter(Boolean),
+      ...queue.map((q) => q.warehouse).filter(Boolean),
+    ])
+  );
+
   const [selectedPartIdToAdd, setSelectedPartIdToAdd] = useState<string>('');
   const [transactionType, setTransactionType] = useState<TransactionType>('INCOMING');
-  const [operatorName, setOperatorName] = useState<string>('Operator Gudang AGM');
+  const [operatorName, setOperatorName] = useState<string>(
+    activeSession?.fullName || 'Operator Gudang AGM'
+  );
   const [referenceNo, setReferenceNo] = useState<string>(
     `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-01`
   );
@@ -102,6 +132,28 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const today = new Date().toISOString().slice(0, 10);
+
+  // Sync operator name & enforce non-admin warehouse on queue items when activeSession changes
+  React.useEffect(() => {
+    if (activeSession?.fullName) {
+      setOperatorName(activeSession.fullName);
+    }
+    if (!isAdmin && userWarehouse) {
+      setQueue((prev) =>
+        prev.map((item) => {
+          if (item.warehouse === userWarehouse) return item;
+          return {
+            ...item,
+            warehouse: userWarehouse,
+            barcodeValue: buildCombinedBarcode(
+              item.stockCode || item.partNumber,
+              userWarehouse
+            ),
+          };
+        })
+      );
+    }
+  }, [activeSession?.username, activeSession?.fullName, isAdmin, userWarehouse, setQueue]);
 
   const totalUniqueItems = queue.length;
   const totalStickerCopies = queue.reduce((acc, item) => acc + item.copies, 0);
@@ -131,7 +183,10 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     if (!found) return;
 
     const sc = found.stockCode || found.partNumber;
-    const wh = found.warehouse || found.supplier || 'WH-AGM01';
+    // Non-admin automatically uses their logged-in warehouse; Admin uses part's warehouse or chosen warehouse
+    const wh = isAdmin
+      ? found.warehouse || found.supplier || adminDefaultWarehouse
+      : userWarehouse;
 
     const newItem: LabelQueueItem = {
       queueId: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -159,7 +214,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   const handleAddManualBlankItem = () => {
     const nextNum = queue.length + 1;
     const sc = `SC-100${nextNum}`;
-    const wh = 'WH-AGM01';
+    const wh = isAdmin ? adminDefaultWarehouse : userWarehouse;
     const newItem: LabelQueueItem = {
       queueId: `q-${Date.now()}-${nextNum}`,
       stockCode: sc,
@@ -179,11 +234,30 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     setQueue((prev) => [...prev, newItem]);
   };
 
+  const handleApplyAdminWarehouseToAll = (chosenWh: string) => {
+    if (!isAdmin) return;
+    setAdminDefaultWarehouse(chosenWh);
+    setQueue((prev) =>
+      prev.map((item) => ({
+        ...item,
+        warehouse: chosenWh,
+        barcodeValue: buildCombinedBarcode(
+          item.stockCode || item.partNumber,
+          chosenWh
+        ),
+      }))
+    );
+  };
+
   const updateQueueItem = (queueId: string, patch: Partial<LabelQueueItem>) => {
     setQueue((prev) =>
       prev.map((item) => {
         if (item.queueId !== queueId) return item;
         const updated = { ...item, ...patch };
+        // Enforce logged-in warehouse for non-admin
+        if (!isAdmin) {
+          updated.warehouse = userWarehouse;
+        }
         updated.barcodeValue = buildCombinedBarcode(
           updated.stockCode || updated.partNumber,
           updated.warehouse
@@ -205,9 +279,19 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       if (uploadedItems.length === 0) {
         setBannerMessage('File Excel/CSV tidak memiliki baris item cetak yang valid.');
       } else {
-        setQueue((prev) => [...prev, ...uploadedItems]);
+        const normalizedItems = uploadedItems.map((it) => {
+          const wh = isAdmin ? it.warehouse || adminDefaultWarehouse : userWarehouse;
+          return {
+            ...it,
+            warehouse: wh,
+            barcodeValue: buildCombinedBarcode(it.stockCode || it.partNumber, wh),
+          };
+        });
+        setQueue((prev) => [...prev, ...normalizedItems]);
         setBannerMessage(
-          `Berhasil memuat ${uploadedItems.length} baris item dari file "${file.name}" ke antrean cetak 70x50mm.`
+          `Berhasil memuat ${normalizedItems.length} baris item dari file "${file.name}" ke antrean cetak 70x50mm${
+            !isAdmin ? ` (Warehouse otomatis diset ke ${userWarehouse} sesuai user login)` : ''
+          }.`
         );
       }
     } catch (err) {
@@ -300,40 +384,46 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
             Format Excel AGM
           </button>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5 text-slate-700" />
-            Upload Excel / CSV
-          </button>
+          {permissions.canUploadExcelQueue && (
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5 text-slate-700" />
+              Upload Excel / CSV
+            </button>
+          )}
+
+          {permissions.canPrintLabels && (
+            <button
+              type="button"
+              onClick={() => setPrintModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+              Unduh PNG / HTML
+            </button>
+          )}
+
+          {permissions.canChangeThermalSettings && (
+            <button
+              type="button"
+              onClick={() => setShowSettingsPanel((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                showSettingsPanel
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              Setting Thermal & Landscape
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => setPrintModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-            Unduh PNG / HTML
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowSettingsPanel((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              showSettingsPanel
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            Setting Thermal & Landscape
-          </button>
-
-          <button
-            type="button"
-            disabled={queue.length === 0}
+            disabled={queue.length === 0 || !permissions.canPrintLabels}
             onClick={handlePrintNow}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -363,7 +453,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       )}
 
       {/* Thermal Calibration, Darkness / Burn Density & Gap Configuration Bar */}
-      {showSettingsPanel && (
+      {showSettingsPanel && permissions.canChangeThermalSettings && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-3 gap-2">
             <div>
@@ -382,7 +472,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   heightMm: 50,
                   gapMm: 3,
                   marginSideMm: 1.5,
-                  codeMode: 'BARCODE_AND_QR',
+                  codeMode: 'BARCODE_ONLY',
                   showSupplier: true,
                   showRackLocation: true,
                   showQcBadge: true,
@@ -544,10 +634,12 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                     codeMode: e.target.value as ThermalLabelSettings['codeMode'],
                   })
                 }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
               >
+                <option value="BARCODE_ONLY">
+                  Barcode 1D Lebar Penuh (Paling Jelas Di-Scan)
+                </option>
                 <option value="BARCODE_AND_QR">Barcode 1D + QR Code 2D</option>
-                <option value="BARCODE_ONLY">Barcode Code-128 Saja</option>
                 <option value="QR_ONLY">QR Code 2D Saja</option>
               </select>
             </div>
@@ -685,19 +777,50 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   2. Daftar Item yang Akan Dicetak ({totalUniqueItems} Item · {totalStickerCopies} Keping Label)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Isi Stock Code, Part No, Nama Barang (panjang otomatis menyesuaikan), Lokasi Rak, dan Warehouse.
+                  {isAdmin
+                    ? 'Mode ADMIN: Anda dapat memilih Warehouse pada setiap baris item atau mengubah Warehouse seluruh antrean sekaligus.'
+                    : `Mode ${activeSession?.role || 'STOREMAN'}: Kolom Warehouse otomatis terisi sesuai warehouse login Anda (${userWarehouse}).`}
                 </p>
               </div>
 
-              {queue.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setQueue([])}
-                  className="text-xs font-medium text-red-600 hover:text-red-700 whitespace-nowrap shrink-0"
-                >
-                  Kosongkan Antrean
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {isAdmin ? (
+                  <div className="inline-flex items-center gap-1.5 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1.5 text-xs">
+                    <span className="font-semibold text-blue-900 whitespace-nowrap">
+                      Set Warehouse (Admin):
+                    </span>
+                    <select
+                      value={adminDefaultWarehouse}
+                      onChange={(e) =>
+                        handleApplyAdminWarehouseToAll(e.target.value)
+                      }
+                      className="font-mono font-bold text-blue-900 bg-white border border-blue-300 rounded px-2 py-0.5 text-xs cursor-pointer"
+                      title="Pilih warehouse untuk diterapkan ke semua item di antrean"
+                    >
+                      {warehouseOptions.map((wh) => (
+                        <option key={wh} value={wh}>
+                          {wh}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
+                    <Lock className="w-3.5 h-3.5 text-amber-700" />
+                    Warehouse Login: {userWarehouse}
+                  </span>
+                )}
+
+                {queue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQueue([])}
+                    className="text-xs font-medium text-red-600 hover:text-red-700 whitespace-nowrap shrink-0"
+                  >
+                    Kosongkan Antrean
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Quick Add Toolbar */}
@@ -913,19 +1036,35 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-[11px]">
                         <div>
                           <label className="block font-semibold text-slate-700 mb-0.5">
-                            Warehouse *
+                            {isAdmin ? 'Pilih Warehouse *' : 'Warehouse (Sesuai Login)'}
                           </label>
-                          <input
-                            type="text"
-                            value={item.warehouse}
-                            onChange={(e) =>
-                              updateQueueItem(item.queueId, {
-                                warehouse: e.target.value,
-                              })
-                            }
-                            placeholder="WH-AGM01"
-                            className="w-full px-2 py-1 font-mono font-bold bg-white border border-slate-300 rounded-md"
-                          />
+                          {isAdmin ? (
+                            <select
+                              value={item.warehouse}
+                              onChange={(e) =>
+                                updateQueueItem(item.queueId, {
+                                  warehouse: e.target.value,
+                                })
+                              }
+                              className="w-full px-2 py-1 font-mono font-bold bg-white border border-blue-400 text-slate-900 rounded-md cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-600"
+                            >
+                              {Array.from(
+                                new Set([...warehouseOptions, item.warehouse])
+                              ).map((wh) => (
+                                <option key={wh} value={wh}>
+                                  {wh}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <div
+                              className="w-full px-2 py-1 font-mono font-bold bg-amber-50/80 border border-amber-300 text-amber-950 rounded-md flex items-center justify-between gap-1 select-none"
+                              title={`Otomatis terisi sesuai Warehouse pengguna login (${userWarehouse})`}
+                            >
+                              <span className="truncate">{userWarehouse}</span>
+                              <Lock className="w-3 h-3 text-amber-700 shrink-0" />
+                            </div>
+                          )}
                         </div>
 
                         <div>

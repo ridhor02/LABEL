@@ -4,49 +4,7 @@ import {
   LabelQueueItem,
   ThermalLabelSettings,
 } from '../types';
-
-const CODE128_PATTERNS: string[] = [
-  '11011001100', '11001101100', '11001100110', '10010011000', '10010001100',
-  '10001001100', '10011001000', '10011000100', '10001100100', '11001001000',
-  '11001000100', '11000100100', '10110011100', '10011011100', '10011001110',
-  '10111001100', '10011101100', '10011100110', '11001110010', '11001011100',
-  '11001001110', '11011100100', '11001110100', '11101101110', '11101001100',
-  '11100101100', '11100100110', '11101100100', '11100110100', '11100110010',
-  '11011011000', '11011000110', '11000110110', '10100011000', '10001011000',
-  '10001000110', '10110001000', '10001101000', '10001100010', '11010001000',
-  '11000101000', '11000100010', '10110111000', '10110001110', '10001101110',
-  '10111011000', '10111000110', '10001110110', '11101110110', '11010001110',
-  '11000101110', '11011101000', '11011100010', '11011101110', '11101011000',
-  '11101000110', '11100010110', '11101101000', '11101100010', '11100011010',
-  '11101111010', '11001000010', '11110001010', '10100110000', '10100001100',
-  '10010110000', '10010000110', '10000101100', '10000100110', '10110010000',
-  '10110000100', '10011010000', '10011000010', '10000110100', '10000110010',
-  '11000010010', '11001010000', '11110111010', '11000010100', '10001111010',
-  '10100111100', '10010111100', '10010011110', '10111100100', '10011110100',
-  '10011110010', '11110100100', '11110010100', '11110010010', '11011011110',
-  '11011110110', '11110110110', '10101111000', '10100011110', '10001011110',
-  '10111101000', '10111100010', '11110101000', '11110100010', '10111011110',
-  '10111101110', '11101011110', '11110101110', '11010000100', '11010010000',
-  '11010011100', '1100011101011'
-];
-
-function encodeCode128Bits(text: string): string {
-  const clean = (text || 'SC001WH01').replace(/[^\x20-\x7E]/g, '').slice(0, 48) || 'SC001WH01';
-  const startCode = 104;
-  let checksum = startCode;
-  let bits = CODE128_PATTERNS[startCode];
-
-  for (let i = 0; i < clean.length; i++) {
-    const code = clean.charCodeAt(i) - 32;
-    const safeCode = code >= 0 && code < 95 ? code : 0;
-    checksum += safeCode * (i + 1);
-    bits += CODE128_PATTERNS[safeCode];
-  }
-
-  bits += CODE128_PATTERNS[checksum % 103];
-  bits += CODE128_PATTERNS[106];
-  return bits;
-}
+import { encodeCode128Auto } from '../components/BarcodeAndQr';
 
 function buildStandalonePrintHtml(
   sheetInnerHtml: string,
@@ -522,28 +480,34 @@ export async function downloadLabelAs300DpiPng(
     settings.codeMode === 'BARCODE_AND_QR' ||
     settings.codeMode === 'BARCODE_ONLY'
   ) {
-    const bits = encodeCode128Bits(combinedBarcode);
+    const bits = encodeCode128Auto(combinedBarcode);
+    const quietZoneModules = 10;
+    const totalModules = bits.length + quietZoneModules * 2;
     const maxBarcodeW =
       settings.codeMode === 'BARCODE_AND_QR'
         ? frameW - 28 - qrSize - 20
         : frameW - 28;
-    const barModuleW = Math.max(2, Math.floor(maxBarcodeW / bits.length));
-    const barcodeW = barModuleW * bits.length;
-    const barcodeH = Math.max(52, bottomAvailH - 30);
+    const barModuleW = Math.max(2, Math.floor(maxBarcodeW / totalModules));
+    const totalBarcodeW = barModuleW * totalModules;
+    const startX =
+      padX +
+      Math.max(0, Math.floor((maxBarcodeW - totalBarcodeW) / 2)) +
+      quietZoneModules * barModuleW;
+    const barcodeH = Math.max(68, bottomAvailH - 28);
 
     ctx.fillStyle = '#000000';
     for (let i = 0; i < bits.length; i++) {
       if (bits[i] === '1') {
-        ctx.fillRect(padX + i * barModuleW, bottomTop, barModuleW, barcodeH);
+        ctx.fillRect(startX + i * barModuleW, bottomTop, barModuleW, barcodeH);
       }
     }
 
-    ctx.font = '900 21px "JetBrains Mono", monospace';
+    ctx.font = '900 22px "JetBrains Mono", monospace';
     const bcTextW = ctx.measureText(combinedBarcode).width;
     drawThermalText(
       ctx,
       combinedBarcode,
-      padX + Math.max(0, (barcodeW - bcTextW) / 2),
+      padX + Math.max(0, Math.floor((maxBarcodeW - bcTextW) / 2)),
       bottomTop + barcodeH + 22,
       subTextStroke
     );
@@ -553,27 +517,53 @@ export async function downloadLabelAs300DpiPng(
     settings.codeMode === 'BARCODE_AND_QR' ||
     settings.codeMode === 'QR_ONLY'
   ) {
-    const qrPayload = `${combinedBarcode}|SC:${item.stockCode}|PN:${item.partNumber}|WH:${item.warehouse}|RAK:${item.rackLocation}|QTY:${item.qtyPerLabel} ${item.unit}`;
-    const qrDataUrl = await QRCode.toDataURL(qrPayload, {
-      margin: 0,
-      width: qrSize,
-      color: { dark: '#000000', light: '#ffffff' },
-    });
+    try {
+      const qr = QRCode.create(combinedBarcode, {
+        errorCorrectionLevel: 'M',
+      });
+      const matrixSize = qr.modules.size;
+      const qrQuiet = 2;
+      const totalQrModules = matrixSize + qrQuiet * 2;
+      const qrModulePx = Math.max(3, Math.floor(qrSize / totalQrModules));
+      const actualQrSize = qrModulePx * totalQrModules;
+      const qrX =
+        settings.codeMode === 'QR_ONLY'
+          ? padX
+          : frameLeft + frameW - 14 - actualQrSize;
 
-    await new Promise<void>((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const qrX =
-          settings.codeMode === 'QR_ONLY'
-            ? padX
-            : frameLeft + frameW - 14 - qrSize;
-        ctx.drawImage(img, qrX, bottomTop, qrSize, qrSize);
-        resolve();
-      };
-      img.onerror = () => resolve();
-      img.src = qrDataUrl;
-    });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(qrX, bottomTop, actualQrSize, actualQrSize);
+
+      ctx.fillStyle = '#000000';
+      for (let r = 0; r < matrixSize; r++) {
+        for (let c = 0; c < matrixSize; c++) {
+          if (qr.modules.data[r * matrixSize + c]) {
+            ctx.fillRect(
+              qrX + (qrQuiet + c) * qrModulePx,
+              bottomTop + (qrQuiet + r) * qrModulePx,
+              qrModulePx,
+              qrModulePx
+            );
+          }
+        }
+      }
+    } catch {
+      // Ignore QR error
+    }
   }
+
+  // Apply strict 1-bit monochrome binary thresholding so not a single gray anti-aliased pixel exists
+  const imgData = ctx.getImageData(0, 0, widthPx, heightPx);
+  const data = imgData.data;
+  for (let p = 0; p < data.length; p += 4) {
+    const lum = (data[p] * 299 + data[p + 1] * 587 + data[p + 2] * 114) / 1000;
+    const binary = lum < 195 ? 0 : 255;
+    data[p] = binary;
+    data[p + 1] = binary;
+    data[p + 2] = binary;
+    data[p + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
 
   canvas.toBlob((blob) => {
     if (!blob) return;

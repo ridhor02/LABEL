@@ -8,7 +8,12 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { LabelTransactionRecord, TransactionType } from '../types';
+import {
+  ADMIN_ALL_PERMISSIONS,
+  LabelTransactionRecord,
+  RolePermissionMatrix,
+  TransactionType,
+} from '../types';
 
 interface TransactionHistoryViewProps {
   transactions: LabelTransactionRecord[];
@@ -16,6 +21,7 @@ interface TransactionHistoryViewProps {
   onReprintTransaction: (trx: LabelTransactionRecord) => void;
   onDeleteTransaction: (id: string) => Promise<void>;
   onNavigateToPrintStation: () => void;
+  permissions?: RolePermissionMatrix;
 }
 
 const TYPE_LABELS: Record<TransactionType, string> = {
@@ -31,6 +37,7 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
   onReprintTransaction,
   onDeleteTransaction,
   onNavigateToPrintStation,
+  permissions = ADMIN_ALL_PERMISSIONS,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
@@ -294,24 +301,28 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onReprintTransaction(trx)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-                            title="Muat ke Antrean & Cetak Ulang"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            Cetak Ulang
-                          </button>
+                          {permissions.canPrintLabels && (
+                            <button
+                              type="button"
+                              onClick={() => onReprintTransaction(trx)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                              title="Muat ke Antrean & Cetak Ulang"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Cetak Ulang
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            onClick={() => onDeleteTransaction(trx.id)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
-                            title="Hapus Riwayat Transaksi"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {permissions.canDeleteTransactions && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteTransaction(trx.id)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                              title="Hapus Riwayat Transaksi"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

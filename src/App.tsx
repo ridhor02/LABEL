@@ -18,7 +18,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { LogIn, LogOut, Printer, ShieldCheck } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, Printer, Shield, ShieldCheck } from 'lucide-react';
 import {
   auth,
   db,
@@ -28,15 +28,24 @@ import {
   OperationType,
 } from './firebase';
 import {
+  ActiveStaffSession,
+  ADMIN_ALL_PERMISSIONS,
   BLUEPRINT_CONSTRAINTS,
   buildCombinedBarcode,
+  DEFAULT_STAFF_ACCOUNTS,
+  DEFAULT_STOREMAN_PERMISSIONS,
   LabelQueueItem,
   LabelTransactionRecord,
   PartInput,
   PartRecord,
+  RolePermissionMatrix,
   sanitizePartInput,
+  StaffAccountInput,
+  StaffAccountRecord,
+  STANDARD_WAREHOUSES,
   ThermalLabelSettings,
   TransactionType,
+  UserRole,
 } from './types';
 import { DEMO_MASTER_PARTS } from './utils/excelUpload';
 import {
@@ -48,8 +57,17 @@ import { BatchPrintWorkspace } from './components/BatchPrintWorkspace';
 import { MasterPartView } from './components/MasterPartView';
 import { TransactionHistoryView } from './components/TransactionHistoryView';
 import { ThermalLabel70x50 } from './components/ThermalLabel70x50';
+import {
+  AccessControlView,
+  StaffLoginModal,
+  StaffLoginScreen,
+} from './components/AccessControlView';
 
-type ActiveTab = 'PRINT_STATION' | 'MASTER_PART' | 'TRANSACTIONS' | 'CALIBRATION_GUIDE';
+type ActiveTab =
+  | 'PRINT_STATION'
+  | 'MASTER_PART'
+  | 'TRANSACTIONS'
+  | 'ACCESS_CONTROL';
 
 function generateSafeDocId(prefix: string): string {
   const rand = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 8);
@@ -67,6 +85,80 @@ export function AppContent() {
 
   const [transactions, setTransactions] = useState<LabelTransactionRecord[]>([]);
   const [transactionsLoading, setTransactionsLoading] = useState<boolean>(false);
+
+  // RBAC: Active Session (ADMIN vs STOREMAN), Username/Password Authentication & Staff Accounts
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
+  const [loginPrefillUser, setLoginPrefillUser] = useState<string>('');
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('AGM_IS_AUTHENTICATED_V1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [activeSession, setActiveSession] = useState<ActiveStaffSession>(() => {
+    try {
+      const saved = localStorage.getItem('AGM_ACTIVE_STAFF_SESSION');
+      if (saved) return JSON.parse(saved) as ActiveStaffSession;
+    } catch {
+      // Ignore parse errors
+    }
+    return {
+      username: 'admin',
+      fullName: 'Administrator Utama AGM',
+      role: 'ADMIN',
+      warehouseAssigned: 'WH-AGM01',
+      authMode: 'STAFF_PIN',
+    };
+  });
+
+  const [storemanPermissions, setStoremanPermissions] =
+    useState<RolePermissionMatrix>(() => {
+      try {
+        const saved = localStorage.getItem('AGM_STOREMAN_PERMISSIONS');
+        if (saved) return JSON.parse(saved) as RolePermissionMatrix;
+      } catch {
+        // Ignore parse errors
+      }
+      return DEFAULT_STOREMAN_PERMISSIONS;
+    });
+
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccountRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('AGM_STAFF_ACCOUNTS');
+      if (saved) {
+        const parsed = JSON.parse(saved) as StaffAccountRecord[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const mergedDefaults = [
+            ...DEFAULT_STAFF_ACCOUNTS.filter(
+              (def) =>
+                !parsed.some(
+                  (p) => p.username.toLowerCase() === def.username.toLowerCase()
+                )
+            ),
+            ...parsed,
+          ];
+          return mergedDefaults;
+        }
+      }
+    } catch {
+      // Ignore parse errors
+    }
+    return DEFAULT_STAFF_ACCOUNTS;
+  });
+
+  const activePermissions: RolePermissionMatrix =
+    activeSession.role === 'ADMIN' ? ADMIN_ALL_PERMISSIONS : storemanPermissions;
+
+  const availableWarehouses = Array.from(
+    new Set([
+      ...STANDARD_WAREHOUSES,
+      activeSession.warehouseAssigned,
+      ...staffAccounts.map((s) => s.warehouseAssigned).filter(Boolean),
+      ...parts.map((p) => p.warehouse).filter(Boolean),
+    ])
+  );
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -130,7 +222,7 @@ export function AppContent() {
           heightMm: 50,
           gapMm: 3,
           marginSideMm: 1.5,
-          codeMode: 'BARCODE_AND_QR',
+          codeMode: 'BARCODE_ONLY',
           showSupplier: true,
           showRackLocation: true,
           showQcBadge: true,
@@ -383,27 +475,33 @@ export function AppContent() {
 
   // Send selected Master Parts into the 70x50mm Batch Print Queue
   const handleAddPartsToPrintQueue = (selectedParts: PartRecord[]) => {
-    const newItems: LabelQueueItem[] = selectedParts.map((part, i) => ({
-      queueId: `q-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
-      stockCode: part.stockCode || part.partNumber,
-      partNumber: part.partNumber,
-      partName: part.partName,
-      category: part.category,
-      unit: part.unit,
-      qtyPerLabel: part.standardPack,
-      lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-${String(
-        queue.length + i + 1
-      ).padStart(2, '0')}`,
-      rackLocation: part.rackLocation,
-      warehouse: part.warehouse || part.supplier || 'WH-AGM01',
-      barcodeValue: buildCombinedBarcode(
-        part.stockCode || part.partNumber,
-        part.warehouse || part.supplier || 'WH-AGM01'
-      ),
-      prodDate: today,
-      qcStatus: 'PASSED',
-      copies: 2,
-    }));
+    const isAdmin = activeSession.role === 'ADMIN';
+    const newItems: LabelQueueItem[] = selectedParts.map((part, i) => {
+      const effectiveWh = isAdmin
+        ? part.warehouse || part.supplier || 'WH-AGM01'
+        : activeSession.warehouseAssigned || 'WH-AGM01';
+      return {
+        queueId: `q-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+        stockCode: part.stockCode || part.partNumber,
+        partNumber: part.partNumber,
+        partName: part.partName,
+        category: part.category,
+        unit: part.unit,
+        qtyPerLabel: part.standardPack,
+        lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-${String(
+          queue.length + i + 1
+        ).padStart(2, '0')}`,
+        rackLocation: part.rackLocation,
+        warehouse: effectiveWh,
+        barcodeValue: buildCombinedBarcode(
+          part.stockCode || part.partNumber,
+          effectiveWh
+        ),
+        prodDate: today,
+        qcStatus: 'PASSED',
+        copies: 2,
+      };
+    });
 
     setQueue((prev) => [...prev, ...newItems]);
     setActiveTab('PRINT_STATION');
@@ -588,6 +686,261 @@ export function AppContent() {
     }
   };
 
+  // 4. Live Firestore Subscriptions for RBAC Permissions & Staff Accounts
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady || !uid) return;
+
+    const configPath = 'rbac_configs';
+    const qConfig = query(
+      collection(db, configPath),
+      where('ownerId', '==', uid),
+      limit(1)
+    );
+    const unsubConfig = onSnapshot(
+      qConfig,
+      (snap) => {
+        if (!snap.empty) {
+          const d = snap.docs[0].data();
+          const loadedPerms: RolePermissionMatrix = {
+            canPrintLabels: Boolean(d.canPrintLabels ?? true),
+            canUploadExcelQueue: Boolean(d.canUploadExcelQueue ?? true),
+            canChangeThermalSettings: Boolean(d.canChangeThermalSettings ?? true),
+            canViewMasterParts: Boolean(d.canViewMasterParts ?? true),
+            canCreateMasterPart: Boolean(d.canCreateMasterPart ?? false),
+            canEditMasterPart: Boolean(d.canEditMasterPart ?? false),
+            canDeleteMasterPart: Boolean(d.canDeleteMasterPart ?? false),
+            canViewTransactions: Boolean(d.canViewTransactions ?? true),
+            canDeleteTransactions: Boolean(d.canDeleteTransactions ?? false),
+          };
+          setStoremanPermissions(loadedPerms);
+          try {
+            localStorage.setItem(
+              'AGM_STOREMAN_PERMISSIONS',
+              JSON.stringify(loadedPerms)
+            );
+          } catch {
+            // Ignore quota error
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, configPath)
+    );
+
+    const staffPath = 'staff_accounts';
+    const qStaff = query(
+      collection(db, staffPath),
+      where('ownerId', '==', uid),
+      limit(50)
+    );
+    const unsubStaff = onSnapshot(
+      qStaff,
+      (snap) => {
+        if (!snap.empty) {
+          const cloudStaff: StaffAccountRecord[] = snap.docs.map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: docSnap.id,
+              username: String(d.username || ''),
+              fullName: String(d.fullName || ''),
+              role: (d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN') as UserRole,
+              pinCode: String(d.pinCode || '1234'),
+              warehouseAssigned: String(d.warehouseAssigned || 'WH-AGM01'),
+              active: Boolean(d.active ?? true),
+              ownerId: String(d.ownerId || ''),
+              createdAt: d.createdAt,
+              updatedAt: d.updatedAt,
+            };
+          });
+          const merged = [
+            ...DEFAULT_STAFF_ACCOUNTS.filter(
+              (def) =>
+                !cloudStaff.some(
+                  (c) => c.username.toLowerCase() === def.username.toLowerCase()
+                )
+            ),
+            ...cloudStaff,
+          ];
+          setStaffAccounts(merged);
+          try {
+            localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(merged));
+          } catch {
+            // Ignore
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, staffPath)
+    );
+
+    return () => {
+      unsubConfig();
+      unsubStaff();
+    };
+  }, [authReady, user?.uid]);
+
+  const handleSwitchSession = (session: ActiveStaffSession) => {
+    setActiveSession(session);
+    setIsAuthenticated(true);
+    try {
+      localStorage.setItem('AGM_ACTIVE_STAFF_SESSION', JSON.stringify(session));
+      localStorage.setItem('AGM_IS_AUTHENTICATED_V1', 'true');
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleLogoutSession = () => {
+    setIsAuthenticated(false);
+    try {
+      localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleOpenLoginModal = (prefillUsername?: string) => {
+    setLoginPrefillUser(prefillUsername || '');
+    setLoginModalOpen(true);
+  };
+
+  const handleUpdateStoremanPermissions = async (
+    updated: RolePermissionMatrix
+  ) => {
+    if (activeSession.role !== 'ADMIN') return;
+    setStoremanPermissions(updated);
+    try {
+      localStorage.setItem('AGM_STOREMAN_PERMISSIONS', JSON.stringify(updated));
+    } catch {
+      // Ignore
+    }
+    if (!user) return;
+    const configDocId = `rbac_${user.uid.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64)}`;
+    const path = `rbac_configs/${configDocId}`;
+    try {
+      await setDoc(doc(db, 'rbac_configs', configDocId), {
+        ...updated,
+        ownerId: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+  };
+
+  const handleCreateStaffAccount = async (input: StaffAccountInput) => {
+    if (activeSession.role !== 'ADMIN') return;
+    const newId = generateSafeDocId('staff');
+    const localRecord: StaffAccountRecord = {
+      id: newId,
+      username: input.username.slice(0, 50),
+      fullName: input.fullName.slice(0, 80),
+      role: input.role,
+      pinCode: input.pinCode.slice(0, 20),
+      warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+      active: input.active,
+      ownerId: user?.uid || 'local',
+    };
+    const nextList = [...staffAccounts, localRecord];
+    setStaffAccounts(nextList);
+    try {
+      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
+    } catch {
+      // Ignore
+    }
+
+    if (!user) return;
+    const path = `staff_accounts/${newId}`;
+    try {
+      await setDoc(doc(db, 'staff_accounts', newId), {
+        username: localRecord.username,
+        fullName: localRecord.fullName,
+        role: localRecord.role,
+        pinCode: localRecord.pinCode,
+        warehouseAssigned: localRecord.warehouseAssigned,
+        active: localRecord.active,
+        ownerId: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const handleUpdateStaffAccount = async (
+    id: string,
+    input: StaffAccountInput
+  ) => {
+    if (activeSession.role !== 'ADMIN') return;
+    const nextList = staffAccounts.map((acc) =>
+      acc.id === id
+        ? {
+            ...acc,
+            username: input.username.slice(0, 50),
+            fullName: input.fullName.slice(0, 80),
+            role: input.role,
+            pinCode: input.pinCode.slice(0, 20),
+            warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+            active: input.active,
+          }
+        : acc
+    );
+    setStaffAccounts(nextList);
+    try {
+      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
+    } catch {
+      // Ignore
+    }
+
+    if (
+      activeSession.username.toLowerCase() === input.username.toLowerCase() ||
+      staffAccounts.find((a) => a.id === id)?.username.toLowerCase() ===
+        activeSession.username.toLowerCase()
+    ) {
+      handleSwitchSession({
+        username: input.username,
+        fullName: input.fullName,
+        role: input.role,
+        warehouseAssigned: input.warehouseAssigned,
+        authMode: activeSession.authMode,
+      });
+    }
+
+    if (!user || id.startsWith('default-')) return;
+    const path = `staff_accounts/${id}`;
+    try {
+      await updateDoc(doc(db, 'staff_accounts', id), {
+        username: input.username.slice(0, 50),
+        fullName: input.fullName.slice(0, 80),
+        role: input.role,
+        pinCode: input.pinCode.slice(0, 20),
+        warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+        active: input.active,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const handleDeleteStaffAccount = async (id: string) => {
+    if (activeSession.role !== 'ADMIN') return;
+    const nextList = staffAccounts.filter((acc) => acc.id !== id);
+    setStaffAccounts(nextList);
+    try {
+      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
+    } catch {
+      // Ignore
+    }
+    if (!user || id.startsWith('default-')) return;
+    const path = `staff_accounts/${id}`;
+    try {
+      await deleteDoc(doc(db, 'staff_accounts', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
   // Expand queue into individual stickers for the dedicated @media print sheet
   const printStickers: {
     item: LabelQueueItem;
@@ -763,6 +1116,17 @@ export function AppContent() {
     );
   }
 
+  if (!isAuthenticated) {
+    return (
+      <StaffLoginScreen
+        staffAccounts={staffAccounts}
+        onLoginSuccess={handleSwitchSession}
+        onGoogleSignIn={handleSignIn}
+        googleUserEmail={user?.email}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Dynamic @page rule defaulting to Landscape orientation when printing */}
@@ -788,7 +1152,7 @@ export function AppContent() {
           }}
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
-          ThermalLabel Pro 70x50
+          Label Pro
         </a>
 
         {/* Zone 2: 4 clean single-line navigation links */}
@@ -839,73 +1203,105 @@ export function AppContent() {
           </a>
 
           <a
-            href="#calibration"
+            href="#access-control"
             onClick={(e) => {
               e.preventDefault();
-              setActiveTab('CALIBRATION_GUIDE');
+              setActiveTab('ACCESS_CONTROL');
             }}
             className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 ${
-              activeTab === 'CALIBRATION_GUIDE'
+              activeTab === 'ACCESS_CONTROL'
                 ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600'
                 : ''
             }`}
           >
-            Panduan Printer Thermal
+            Login & Hak Akses ({activeSession.role})
           </a>
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="flex items-center shrink-0">
-          {user ? (
-            <button
-              type="button"
-              onClick={logoutUser}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
-              title={`Masuk sebagai ${user.email || user.displayName || 'Pengguna'}`}
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Keluar ({user.displayName?.split(' ')[0] || 'Akun'})
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSignIn}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Masuk dengan Google
-            </button>
-          )}
+        {/* Zone 3: 1 Primary Action (Active Role & Login Modal Trigger) */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleOpenLoginModal()}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeSession.role === 'ADMIN'
+                ? 'bg-slate-900 text-white hover:bg-slate-800'
+                : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+            }`}
+            title="Klik untuk ganti akun login dengan Username & Password"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            {activeSession.role}: {activeSession.username}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogoutSession}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Keluar dari sesi login saat ini"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Logout
+          </button>
         </div>
       </header>
 
       {/* Main Content Container (hidden during print) */}
       <main className="no-print flex-1 max-w-[1400px] w-full mx-auto px-6 py-6 space-y-6">
-        {/* Cloud Sync / Authentication Callout Banner when not signed in */}
-        {authReady && !user && (
-          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3">
-              <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
-              <div className="text-xs text-slate-600">
-                <strong className="text-slate-900">
-                  Mode Pratinjau & Cetak Cepat Aktif:
-                </strong>{' '}
-                Anda dapat langsung menguji desain label thermal 70x50mm dan upload Excel di bawah ini. Masuk dengan akun Google untuk menyimpan database <strong>Master Part</strong> dan <strong>Riwayat Transaksi Label</strong> secara permanen di cloud.
-                {authError && (
-                  <span className="block text-red-600 mt-1">{authError}</span>
-                )}
-              </div>
+        {/* Role & Cloud Sync Callout Bar */}
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 text-xs">
+            <span
+              className={`px-2.5 py-1 font-mono font-bold rounded-md shrink-0 ${
+                activeSession.role === 'ADMIN'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-amber-100 text-amber-900 border border-amber-300'
+              }`}
+            >
+              ROLE: {activeSession.role}
+            </span>
+            <div className="text-slate-600">
+              Petugas Aktif: <strong className="text-slate-900">{activeSession.fullName}</strong> ({activeSession.warehouseAssigned}) ·{' '}
+              {activeSession.role === 'ADMIN'
+                ? 'Akses Penuh (Dapat mengatur hak akses Storeman & Master Part)'
+                : 'Akses Operasional Storeman (Sesuai izin yang diatur Admin)'}
+              {authError && (
+                <span className="block text-red-600 mt-1">{authError}</span>
+              )}
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleSignIn}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setActiveTab('ACCESS_CONTROL')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
             >
-              <LogIn className="w-3.5 h-3.5" />
-              Aktifkan Penyimpanan Database
+              <Shield className="w-3.5 h-3.5" />
+              Atur Hak Akses
             </button>
+
+            {user ? (
+              <button
+                type="button"
+                onClick={logoutUser}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Cloud: {user.email?.split('@')[0]}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sinkron Cloud Google
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
         {activeTab === 'PRINT_STATION' && (
           <BatchPrintWorkspace
@@ -915,6 +1311,9 @@ export function AppContent() {
             settings={settings}
             setSettings={setSettings}
             onExecutePrintAndSaveTransaction={handleExecutePrintAndSaveTransaction}
+            permissions={activePermissions}
+            activeSession={activeSession}
+            availableWarehouses={availableWarehouses}
           />
         )}
 
@@ -927,6 +1326,10 @@ export function AppContent() {
             onDeletePart={handleDeletePart}
             onBulkCreateParts={handleBulkCreateParts}
             onAddPartsToPrintQueue={handleAddPartsToPrintQueue}
+            permissions={activePermissions}
+            activeRole={activeSession.role}
+            activeSession={activeSession}
+            availableWarehouses={availableWarehouses}
           />
         )}
 
@@ -937,76 +1340,40 @@ export function AppContent() {
             onReprintTransaction={handleReprintTransaction}
             onDeleteTransaction={handleDeleteTransaction}
             onNavigateToPrintStation={() => setActiveTab('PRINT_STATION')}
+            permissions={activePermissions}
           />
         )}
 
-        {activeTab === 'CALIBRATION_GUIDE' && (
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">
-                Panduan Pengaturan Printer Label Thermal 70×50mm (Dengan Gap)
-              </h1>
-              <p className="text-sm text-slate-600 mt-1">
-                Ikuti langkah berikut agar cetakan pada printer thermal (Zebra, TSC, Xprinter, Honeywell, Blueprint, Codeshop) tepat berhenti di garis sobekan (gap) tanpa bergeser.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
-              <div className="border border-slate-200 rounded-xl p-5 space-y-2">
-                <div className="font-mono font-bold text-blue-600">
-                  01. Pengaturan Ukuran Kertas Driver
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Set Paper Size 70mm × 50mm
-                </h3>
-                <p className="text-slate-600 leading-relaxed">
-                  Pada <em>Printing Preferences</em> driver printer thermal di Windows/Mac, atur ukuran kertas (Paper Size / User Defined) ke <strong>Width: 70.0 mm</strong> dan <strong>Height: 50.0 mm</strong> dengan <strong>Sensor Type: Gap / Web Sensing (3.0 mm)</strong>.
-                </p>
-              </div>
-
-              <div className="border border-slate-200 rounded-xl p-5 space-y-2">
-                <div className="font-mono font-bold text-blue-600">
-                  02. Pengaturan Dialog Cetak Browser
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Margins: None & Scale: 100%
-                </h3>
-                <p className="text-slate-600 leading-relaxed">
-                  Saat jendela cetak muncul, pastikan <strong>Margins: None (Tidak Ada)</strong>, <strong>Scale: Default / 100%</strong>, dan matikan centang <em>Headers and Footers</em> agar setiap keping stiker dicetak 1:1 pada 1 halaman feed roll.
-                </p>
-              </div>
-
-              <div className="border border-slate-200 rounded-xl p-5 space-y-2">
-                <div className="font-mono font-bold text-blue-600">
-                  03. Upload Massal Excel / CSV
-                </div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Cetak Banyak Item Sekaligus
-                </h3>
-                <p className="text-slate-600 leading-relaxed">
-                  Unduh template Excel di menu <strong>Cetak Label 70x50</strong> atau <strong>Master Part</strong>, isi daftar kode part, nomor lot, qty, serta jumlah copy yang diinginkan, lalu klik <strong>Upload Excel / CSV</strong>.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('PRINT_STATION')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <Printer className="w-4 h-4" />
-                Kembali ke Stasiun Cetak 70x50mm
-              </button>
-            </div>
-          </div>
+        {activeTab === 'ACCESS_CONTROL' && (
+          <AccessControlView
+            activeSession={activeSession}
+            storemanPermissions={storemanPermissions}
+            onUpdateStoremanPermissions={handleUpdateStoremanPermissions}
+            staffAccounts={staffAccounts}
+            onCreateStaffAccount={handleCreateStaffAccount}
+            onUpdateStaffAccount={handleUpdateStaffAccount}
+            onDeleteStaffAccount={handleDeleteStaffAccount}
+            onOpenLoginModal={handleOpenLoginModal}
+            onLogoutSession={handleLogoutSession}
+          />
         )}
       </main>
+
+      <StaffLoginModal
+        isOpen={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        staffAccounts={staffAccounts}
+        activeSession={activeSession}
+        onSelectSession={handleSwitchSession}
+        onGoogleSignIn={handleSignIn}
+        googleUserEmail={user?.email}
+        initialUsername={loginPrefillUser}
+      />
 
       {/* Clean Minimal Footer (hidden during print) */}
       <footer className="no-print border-t border-slate-200 bg-white px-6 py-4 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
         <div>
-          ThermalLabel Pro · Sistem Cetak Label Thermal {settings.widthMm}×{settings.heightMm}mm (Gap {settings.gapMm}mm)
+          Label Pro · Sistem Cetak Label Thermal {settings.widthMm}×{settings.heightMm}mm (Gap {settings.gapMm}mm)
         </div>
         <div className="font-mono tabular-nums">
           Total Antrean Aktif: {queue.length} Item · {printStickers.length} Keping Label

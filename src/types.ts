@@ -47,6 +47,15 @@ export type PartCategory =
 
 export type PartUnit = 'PCS' | 'BOX' | 'SET' | 'KG' | 'ROLL' | 'PACK' | 'LTR' | 'MTR';
 
+export const STANDARD_WAREHOUSES: string[] = [
+  'WH-AGM01',
+  'WH-AGM02',
+  'WH-AGM03',
+  'WH-CENTRAL',
+  'WH-SITE01',
+  'WH-WORKSHOP',
+];
+
 /**
  * Builds the barcode value by concatenating Stock Code and Warehouse WITHOUT ANY SPACES.
  */
@@ -213,3 +222,115 @@ export function sanitizePartInput(raw: Partial<PartInput>) {
     barcodeValue: cleanBarcode,
   };
 }
+
+export type UserRole = 'ADMIN' | 'STOREMAN';
+
+export interface RolePermissionMatrix {
+  canPrintLabels: boolean;
+  canUploadExcelQueue: boolean;
+  canChangeThermalSettings: boolean;
+  canViewMasterParts: boolean;
+  canCreateMasterPart: boolean;
+  canEditMasterPart: boolean;
+  canDeleteMasterPart: boolean;
+  canViewTransactions: boolean;
+  canDeleteTransactions: boolean;
+}
+
+export const ADMIN_ALL_PERMISSIONS: RolePermissionMatrix = {
+  canPrintLabels: true,
+  canUploadExcelQueue: true,
+  canChangeThermalSettings: true,
+  canViewMasterParts: true,
+  canCreateMasterPart: true,
+  canEditMasterPart: true,
+  canDeleteMasterPart: true,
+  canViewTransactions: true,
+  canDeleteTransactions: true,
+};
+
+export const DEFAULT_STOREMAN_PERMISSIONS: RolePermissionMatrix = {
+  canPrintLabels: true,
+  canUploadExcelQueue: true,
+  canChangeThermalSettings: true,
+  canViewMasterParts: true,
+  canCreateMasterPart: false,
+  canEditMasterPart: false,
+  canDeleteMasterPart: false,
+  canViewTransactions: true,
+  canDeleteTransactions: false,
+};
+
+export interface StaffAccountRecord {
+  id: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  pinCode: string;
+  warehouseAssigned: string;
+  active: boolean;
+  ownerId: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface StaffAccountInput {
+  username: string;
+  fullName: string;
+  role: UserRole;
+  pinCode: string;
+  warehouseAssigned: string;
+  active: boolean;
+}
+
+export interface ActiveStaffSession {
+  username: string;
+  fullName: string;
+  role: UserRole;
+  warehouseAssigned: string;
+  authMode: 'GOOGLE' | 'STAFF_PIN';
+}
+
+export const DEFAULT_STAFF_ACCOUNTS: StaffAccountRecord[] = [
+  {
+    id: 'default-admin-main',
+    username: 'admin',
+    fullName: 'Administrator Utama AGM',
+    role: 'ADMIN',
+    pinCode: 'admin123',
+    warehouseAssigned: 'WH-AGM01',
+    active: true,
+    ownerId: 'system',
+  },
+  {
+    id: 'default-storeman-main',
+    username: 'storeman',
+    fullName: 'Petugas Storeman Gudang AGM',
+    role: 'STOREMAN',
+    pinCode: 'storeman123',
+    warehouseAssigned: 'WH-AGM01',
+    active: true,
+    ownerId: 'system',
+  },
+  {
+    id: 'default-admin-1',
+    username: 'admin.agm',
+    fullName: 'Supervisor Admin Gudang AGM',
+    role: 'ADMIN',
+    pinCode: 'admin123',
+    warehouseAssigned: 'WH-AGM01',
+    active: true,
+    ownerId: 'system',
+  },
+  {
+    id: 'default-storeman-1',
+    username: 'storeman.agm',
+    fullName: 'Storeman Logistik WH-AGM02',
+    role: 'STOREMAN',
+    pinCode: 'storeman123',
+    warehouseAssigned: 'WH-AGM02',
+    active: true,
+    ownerId: 'system',
+  },
+];
+

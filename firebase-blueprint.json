@@ -222,6 +222,113 @@
         "ownerId",
         "createdAt"
       ]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Akun petugas gudang (ADMIN atau STOREMAN) PT Antang Gunung Meratus.",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Username login petugas.",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Nama lengkap petugas.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "description": "Hak akses role petugas (ADMIN atau STOREMAN).",
+          "enum": ["ADMIN", "STOREMAN"]
+        },
+        "pinCode": {
+          "type": "string",
+          "description": "PIN atau kode akses login petugas.",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "warehouseAssigned": {
+          "type": "string",
+          "description": "Kode warehouse penugasan petugas.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Status aktif akun petugas."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID pemilik konfigurasi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan akun."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan akun."
+        }
+      },
+      "required": [
+        "username",
+        "fullName",
+        "role",
+        "pinCode",
+        "warehouseAssigned",
+        "active",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RolePermissionConfig": {
+      "title": "RolePermissionConfig",
+      "description": "Pengaturan matriks hak akses untuk role STOREMAN yang dapat dikonfigurasi oleh ADMIN.",
+      "type": "object",
+      "properties": {
+        "canPrintLabels": { "type": "boolean" },
+        "canUploadExcelQueue": { "type": "boolean" },
+        "canChangeThermalSettings": { "type": "boolean" },
+        "canViewMasterParts": { "type": "boolean" },
+        "canCreateMasterPart": { "type": "boolean" },
+        "canEditMasterPart": { "type": "boolean" },
+        "canDeleteMasterPart": { "type": "boolean" },
+        "canViewTransactions": { "type": "boolean" },
+        "canDeleteTransactions": { "type": "boolean" },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "canPrintLabels",
+        "canUploadExcelQueue",
+        "canChangeThermalSettings",
+        "canViewMasterParts",
+        "canCreateMasterPart",
+        "canEditMasterPart",
+        "canDeleteMasterPart",
+        "canViewTransactions",
+        "canDeleteTransactions",
+        "ownerId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -236,6 +343,18 @@
         "$ref": "#/entities/LabelTransaction"
       },
       "description": "Koleksi riwayat transaksi pencetakan label thermal 70x50mm."
+    },
+    "/staff_accounts/{staffId}": {
+      "schema": {
+        "$ref": "#/entities/StaffAccount"
+      },
+      "description": "Koleksi akun petugas ADMIN dan STOREMAN."
+    },
+    "/rbac_configs/{configId}": {
+      "schema": {
+        "$ref": "#/entities/RolePermissionConfig"
+      },
+      "description": "Koleksi pengaturan hak akses role STOREMAN."
     }
   }
 }

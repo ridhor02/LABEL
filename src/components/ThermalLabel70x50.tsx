@@ -33,7 +33,8 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
     item.stockCode || item.partNumber,
     item.warehouse
   );
-  const qrPayload = `${combinedBarcode}|SC:${item.stockCode}|PN:${item.partNumber}|WH:${item.warehouse}|RAK:${item.rackLocation}|QTY:${item.qtyPerLabel} ${item.unit}`;
+  // Compact QR payload (StockCode + Warehouse without spaces) keeps QR at Version 1/2 (21x21-25x25 large modules) for instant thermal scanning
+  const qrPayload = combinedBarcode;
 
   const darkness = settings.thermalDarkness || 'PEKAT_TEBAL';
 
@@ -80,7 +81,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
       style={{
         width: `${settings.widthMm}mm`,
         height: `${settings.heightMm}mm`,
-        padding: '1.5mm 1.8mm',
+        padding: '1.2mm 1.5mm',
         boxSizing: 'border-box',
         backgroundColor: '#ffffff',
         color: '#000000',
@@ -95,7 +96,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
         style={{
           border: `${borderPx} solid #000000`,
         }}
-        className="w-full h-full flex flex-col justify-between overflow-hidden"
+        className="w-full h-full flex flex-col justify-between overflow-hidden bg-white"
       >
         {/* 1. Top Header Strip: PT ANTANG GUNUNG MERATUS (No TRX code) */}
         <div
@@ -107,9 +108,9 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
               ? headerInvertStroke
               : secondaryStroke,
           }}
-          className="flex items-center justify-between px-[1.5mm] py-[0.8mm] shrink-0"
+          className="flex items-center justify-between px-[1.5mm] py-[0.65mm] shrink-0"
         >
-          <span className="font-mono font-black text-[8pt] leading-none tracking-tight uppercase truncate">
+          <span className="font-mono font-black text-[7.8pt] leading-none tracking-tight uppercase truncate">
             PT ANTANG GUNUNG MERATUS
           </span>
 
@@ -121,13 +122,13 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
                     ? '1.5px solid #ffffff'
                     : '1.5px solid #000000',
                 }}
-                className="font-mono font-black text-[6.3pt] leading-none px-[1mm] py-[0.2mm] uppercase"
+                className="font-mono font-black text-[6.1pt] leading-none px-[1mm] py-[0.15mm] uppercase"
               >
                 {item.qcStatus}
               </span>
             )}
             {settings.showCopyIndex && (
-              <span className="font-mono font-black text-[7.2pt] leading-none tabular-nums">
+              <span className="font-mono font-black text-[7pt] leading-none tabular-nums">
                 #{copyNumber}/{totalCopies}
               </span>
             )}
@@ -144,35 +145,35 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
           {/* Left 7 Cols: Stock Code + Part Number */}
           <div
             style={{ borderRight: `${borderPx} solid #000000` }}
-            className="col-span-7 px-[1.4mm] py-[0.7mm] flex flex-col justify-center min-w-0"
+            className="col-span-7 px-[1.4mm] py-[0.55mm] flex flex-col justify-center min-w-0"
           >
             <div className="flex items-baseline justify-between gap-1">
               <span
                 style={{ WebkitTextStroke: secondaryStroke }}
-                className="font-mono font-extrabold text-[6pt] uppercase leading-none"
+                className="font-mono font-extrabold text-[5.8pt] uppercase leading-none"
               >
                 STOCK CODE:
               </span>
             </div>
             <div
               style={{ WebkitTextStroke: primaryStroke }}
-              className="font-mono font-black text-[11pt] leading-[1.05] tracking-tight text-black truncate mt-[0.2mm]"
+              className="font-mono font-black text-[10.8pt] leading-[1.05] tracking-tight text-black truncate mt-[0.2mm]"
             >
               {item.stockCode || item.partNumber}
             </div>
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[6.8pt] leading-tight text-black truncate mt-[0.3mm]"
+              className="font-mono font-extrabold text-[6.6pt] leading-tight text-black truncate mt-[0.2mm]"
             >
               PN: {item.partNumber}
             </div>
           </div>
 
           {/* Right 5 Cols: Dedicated High-Visibility LOKASI RAK Box so position is always clearly visible */}
-          <div className="col-span-5 px-[1.4mm] py-[0.7mm] flex flex-col justify-center bg-white min-w-0">
+          <div className="col-span-5 px-[1.4mm] py-[0.55mm] flex flex-col justify-center bg-white min-w-0">
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[6pt] uppercase leading-none"
+              className="font-mono font-extrabold text-[5.8pt] uppercase leading-none"
             >
               LOKASI RAK / BIN:
             </div>
@@ -181,29 +182,29 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
                 WebkitTextStroke: primaryStroke,
                 fontSize: rackFontSize,
               }}
-              className="font-mono font-black leading-[1.1] text-black break-all mt-[0.4mm]"
+              className="font-mono font-black leading-[1.08] text-black break-all mt-[0.3mm]"
             >
               {settings.showRackLocation ? item.rackLocation : '-'}
             </div>
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-bold text-[5.8pt] leading-none tabular-nums mt-[0.4mm]"
+              className="font-mono font-bold text-[5.6pt] leading-none tabular-nums mt-[0.3mm]"
             >
               TGL: {item.prodDate}
             </div>
           </div>
         </div>
 
-        {/* 3. Full-Width NAMA BARANG Section (Anticipates Long Item Names up to 2-3 lines without truncation) */}
+        {/* 3. Full-Width NAMA BARANG Section (Anticipates Long Item Names up to 2 lines without truncation) */}
         <div
           style={{
             borderBottom: `${borderPx} solid #000000`,
           }}
-          className="px-[1.5mm] py-[0.65mm] shrink-0"
+          className="px-[1.5mm] py-[0.5mm] shrink-0"
         >
           <div
             style={{ WebkitTextStroke: secondaryStroke }}
-            className="font-mono font-extrabold text-[5.8pt] uppercase leading-none text-black"
+            className="font-mono font-extrabold text-[5.6pt] uppercase leading-none text-black"
           >
             NAMA BARANG / DESKRIPSI:
           </div>
@@ -212,7 +213,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
               WebkitTextStroke: secondaryStroke,
               fontSize: partNameFontSize,
             }}
-            className="font-extrabold leading-[1.12] text-black line-clamp-2 break-words mt-[0.3mm]"
+            className="font-extrabold leading-[1.1] text-black line-clamp-2 break-words mt-[0.25mm]"
           >
             {item.partName}
           </div>
@@ -227,17 +228,17 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
         >
           <div
             style={{ borderRight: `${borderPx} solid #000000` }}
-            className="col-span-5 px-[1.3mm] py-[0.6mm] min-w-0"
+            className="col-span-5 px-[1.3mm] py-[0.45mm] min-w-0"
           >
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[5.8pt] uppercase leading-none"
+              className="font-mono font-extrabold text-[5.6pt] uppercase leading-none"
             >
               WAREHOUSE
             </div>
             <div
               style={{ WebkitTextStroke: primaryStroke }}
-              className="font-mono font-black text-[8.4pt] leading-tight mt-[0.3mm] truncate"
+              className="font-mono font-black text-[8.2pt] leading-tight mt-[0.2mm] truncate"
             >
               {settings.showSupplier ? item.warehouse : '-'}
             </div>
@@ -245,50 +246,51 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
 
           <div
             style={{ borderRight: `${borderPx} solid #000000` }}
-            className="col-span-3 px-[1.2mm] py-[0.6mm] min-w-0"
+            className="col-span-3 px-[1.2mm] py-[0.45mm] min-w-0"
           >
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[5.8pt] uppercase leading-none"
+              className="font-mono font-extrabold text-[5.6pt] uppercase leading-none"
             >
               QTY / ISI
             </div>
             <div
               style={{ WebkitTextStroke: primaryStroke }}
-              className="font-mono font-black text-[8.8pt] leading-tight tabular-nums mt-[0.3mm] truncate"
+              className="font-mono font-black text-[8.6pt] leading-tight tabular-nums mt-[0.2mm] truncate"
             >
-              {item.qtyPerLabel} <span className="text-[6.8pt]">{item.unit}</span>
+              {item.qtyPerLabel} <span className="text-[6.6pt]">{item.unit}</span>
             </div>
           </div>
 
-          <div className="col-span-4 px-[1.3mm] py-[0.6mm] min-w-0">
+          <div className="col-span-4 px-[1.3mm] py-[0.45mm] min-w-0">
             <div
               style={{ WebkitTextStroke: secondaryStroke }}
-              className="font-mono font-extrabold text-[5.8pt] uppercase leading-none"
+              className="font-mono font-extrabold text-[5.6pt] uppercase leading-none"
             >
               NO. LOT / BATCH
             </div>
             <div
               style={{ WebkitTextStroke: primaryStroke }}
-              className="font-mono font-black text-[7.8pt] leading-tight tabular-nums mt-[0.3mm] truncate"
+              className="font-mono font-black text-[7.6pt] leading-tight tabular-nums mt-[0.2mm] truncate"
             >
               {item.lotNumber}
             </div>
           </div>
         </div>
 
-        {/* 5. Bottom Barcode & QR Code Zone (Combined StockCode + Warehouse without spaces) */}
-        <div className="px-[1.5mm] py-[0.6mm] flex items-center justify-between gap-[1.8mm] flex-1 min-h-0 bg-white">
+        {/* 5. Bottom High-Clarity Barcode Zone (Combined StockCode + Warehouse without spaces) */}
+        <div className="px-[1.2mm] py-[0.7mm] flex items-center justify-between gap-[1.5mm] flex-1 min-h-0 bg-white">
           {(settings.codeMode === 'BARCODE_AND_QR' ||
             settings.codeMode === 'BARCODE_ONLY') && (
-            <div className="flex-1 min-w-0 flex flex-col justify-center">
+            <div className="flex-1 min-w-0 flex flex-col items-center justify-center bg-white">
               <Code128BarcodeSvg
                 value={combinedBarcode}
-                heightPx={settings.codeMode === 'BARCODE_ONLY' ? 28 : 22}
+                heightPx={settings.codeMode === 'BARCODE_ONLY' ? 36 : 31}
+                maxWidthMm={settings.codeMode === 'BARCODE_ONLY' ? 63.5 : 47.0}
               />
               <div
                 style={{ WebkitTextStroke: secondaryStroke }}
-                className="font-mono text-[6.8pt] font-black tracking-wider text-center leading-none mt-[0.5mm] text-black truncate"
+                className="font-mono text-[7.2pt] font-black tracking-widest text-center leading-none mt-[0.6mm] text-black truncate max-w-full"
               >
                 {combinedBarcode}
               </div>
@@ -300,7 +302,7 @@ export const ThermalLabel70x50: React.FC<ThermalLabel70x50Props> = ({
             <div className="flex items-center gap-[2mm] shrink-0">
               <QrCodeSvg
                 value={qrPayload}
-                sizePx={settings.codeMode === 'QR_ONLY' ? 40 : 34}
+                sizePx={settings.codeMode === 'QR_ONLY' ? 44 : 34}
               />
               {settings.codeMode === 'QR_ONLY' && (
                 <div
