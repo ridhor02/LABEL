@@ -189,12 +189,12 @@ export const Code128BarcodeSvg: React.FC<{
 export const QrCodeSvg: React.FC<{
   value: string;
   sizePx?: number;
-}> = ({ value, sizePx = 44 }) => {
+}> = ({ value, sizePx = 56 }) => {
   const cleanText = (value || 'SC001WH01').trim() || 'SC001WH01';
 
   let matrixSize = 21;
   const rects: { x: number; y: number; w: number; h: number }[] = [];
-  const quietZone = 2;
+  const quietZone = 1;
 
   try {
     const qr = QRCode.create(cleanText, {

@@ -40,7 +40,8 @@ interface MasterPartViewProps {
   onCreatePart: (input: PartInput) => Promise<void>;
   onUpdatePart: (id: string, input: PartInput) => Promise<void>;
   onDeletePart: (id: string) => Promise<void>;
-  onBulkCreateParts: (inputs: PartInput[]) => Promise<void>;
+  onBulkCreateParts: (inputs: PartInput[], replaceExisting?: boolean) => Promise<void>;
+  onClearAllParts?: () => Promise<void>;
   onAddPartsToPrintQueue: (selectedParts: PartRecord[]) => void;
   permissions?: RolePermissionMatrix;
   activeRole?: UserRole;
@@ -68,6 +69,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   onUpdatePart,
   onDeletePart,
   onBulkCreateParts,
+  onClearAllParts,
   onAddPartsToPrintQueue,
   permissions = ADMIN_ALL_PERMISSIONS,
   activeRole = 'ADMIN',
@@ -78,6 +80,9 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
+  const [pageSize, setPageSize] = useState<number>(100);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPart, setEditingPart] = useState<PartRecord | null>(null);
@@ -113,6 +118,16 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
     return matchesWh && matchesSearch;
   });
 
+  const totalPages = Math.max(
+    1,
+    pageSize > 0 ? Math.ceil(filteredParts.length / pageSize) : 1
+  );
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedParts =
+    pageSize > 0
+      ? filteredParts.slice((safePage - 1) * pageSize, safePage * pageSize)
+      : filteredParts;
+
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -126,11 +141,18 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   };
 
   const toggleSelectAll = () => {
-    if (selectedIds.size === filteredParts.length && filteredParts.length > 0) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filteredParts.map((p) => p.id)));
-    }
+    const pageIds = paginatedParts.map((p) => p.id);
+    const allPageSelected =
+      pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        pageIds.forEach((id) => next.delete(id));
+      } else {
+        pageIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
   };
 
   const handleSendSelectedToQueue = () => {
@@ -216,7 +238,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setUploadStatus('Memproses file Excel/CSV...');
+    setUploadStatus('Memproses seluruh baris data dari file Excel/CSV...');
     try {
       const parsed = await parseMasterPartFile(file);
       if (parsed.length === 0) {
@@ -224,13 +246,16 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
           'Tidak ditemukan baris data part yang valid di dalam file.'
         );
       } else {
-        const capped = parsed.slice(0, 25).map((item) => ({
+        const allItems = parsed.map((item) => ({
           ...item,
           warehouse: isAdmin ? item.warehouse || userWarehouse : userWarehouse,
         }));
-        await onBulkCreateParts(capped);
+        // Replace if previous dataset was just the old 25-item partial import
+        const shouldReplace = parts.length <= 25 && allItems.length > 25;
+        await onBulkCreateParts(allItems, shouldReplace);
+        setCurrentPage(1);
         setUploadStatus(
-          `Berhasil mengimpor ${capped.length} item Master Part PT Antang Gunung Meratus${
+          `Berhasil mengimpor SELURUH ${allItems.length.toLocaleString('id-ID')} item Master Part PT Antang Gunung Meratus tanpa batas jumlah baris${
             !isAdmin ? ` (Warehouse otomatis diset ke ${userWarehouse})` : ''
           }.`
         );
@@ -307,20 +332,57 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5 text-slate-700" />
-                Upload Excel / CSV
+                <Upload className="w-3.5 h-3.5 text-blue-700" />
+                Upload Excel / CSV (Tanpa Batas Baris)
               </button>
 
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Tambah Part Baru
               </button>
+
+              {isAdmin && parts.length > 0 && onClearAllParts && (
+                confirmClearAll ? (
+                  <div className="inline-flex items-center gap-1.5 bg-red-50 border border-red-200 px-2.5 py-1.5 rounded-lg text-xs">
+                    <span className="font-semibold text-red-800">Hapus {parts.length.toLocaleString('id-ID')} data?</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onClearAllParts();
+                        setConfirmClearAll(false);
+                        setSelectedIds(new Set());
+                        setUploadStatus('Seluruh data Master Part telah dikosongkan. Silakan upload ulang file Excel/CSV Anda.');
+                      }}
+                      className="px-2 py-0.5 font-bold text-white bg-red-600 hover:bg-red-700 rounded cursor-pointer"
+                    >
+                      Ya, Kosongkan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(false)}
+                      className="px-2 py-0.5 font-medium text-slate-700 bg-white border border-slate-300 rounded cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Kosongkan seluruh database Master Part untuk upload ulang"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Reset Database
+                  </button>
+                )
+              )}
             </>
           ) : (
             <span className="px-3 py-2 text-xs font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
@@ -459,10 +521,10 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                       type="button"
                       onClick={toggleSelectAll}
                       className="text-slate-500 hover:text-slate-900 flex items-center"
-                      title="Pilih Semua"
+                      title="Pilih Semua di Halaman Ini"
                     >
-                      {selectedIds.size === filteredParts.length &&
-                      filteredParts.length > 0 ? (
+                      {paginatedParts.length > 0 &&
+                      paginatedParts.every((p) => selectedIds.has(p.id)) ? (
                         <CheckSquare className="w-4 h-4 text-blue-600" />
                       ) : (
                         <Square className="w-4 h-4" />
@@ -478,7 +540,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {filteredParts.map((part) => {
+                {paginatedParts.map((part) => {
                   const isSelected = selectedIds.has(part.id);
                   const wh = isAdmin
                     ? normalizeWarehouseCode(part.warehouse || part.supplier)
@@ -604,6 +666,74 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                 })}
               </tbody>
             </table>
+
+            {/* High-Volume Pagination Footer for Thousands of Master Parts */}
+            <div className="border-t border-slate-200 bg-slate-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Menampilkan{' '}
+                  <strong className="font-mono text-slate-900">
+                    {filteredParts.length === 0
+                      ? 0
+                      : pageSize > 0
+                      ? (safePage - 1) * pageSize + 1
+                      : 1}
+                  </strong>
+                  –
+                  <strong className="font-mono text-slate-900">
+                    {pageSize > 0
+                      ? Math.min(safePage * pageSize, filteredParts.length)
+                      : filteredParts.length}
+                  </strong>{' '}
+                  dari total{' '}
+                  <strong className="font-mono text-slate-900">
+                    {filteredParts.length.toLocaleString('id-ID')}
+                  </strong>{' '}
+                  item Master Part
+                </span>
+
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setCurrentPage(1);
+                  }}
+                  className="ml-2 px-2 py-1 font-mono bg-white border border-slate-300 rounded text-xs text-slate-900"
+                >
+                  <option value={100}>100 baris / halaman</option>
+                  <option value={250}>250 baris / halaman</option>
+                  <option value={500}>500 baris / halaman</option>
+                  <option value={1000}>1.000 baris / halaman</option>
+                  <option value={0}>Tampilkan Semua ({filteredParts.length.toLocaleString('id-ID')})</option>
+                </select>
+              </div>
+
+              {pageSize > 0 && totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1 font-semibold bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    ← Sebelumnya
+                  </button>
+                  <span className="px-2 font-mono font-bold text-slate-900">
+                    Hal {safePage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() =>
+                      setCurrentPage((p) => Math.min(totalPages, p + 1))
+                    }
+                    className="px-3 py-1 font-semibold bg-white border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    Berikutnya →
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

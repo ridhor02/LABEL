@@ -47,7 +47,10 @@ import {
   TransactionType,
   UserRole,
 } from './types';
-import { DEMO_MASTER_PARTS } from './utils/excelUpload';
+import {
+  loadPersistedMasterParts,
+  savePersistedMasterParts,
+} from './utils/excelUpload';
 import {
   loadThermalPrintJob,
   saveThermalPrintJob,
@@ -105,6 +108,28 @@ export function AppContent() {
   });
   const [partsLoading, setPartsLoading] = useState<boolean>(false);
 
+  // Hydrate full Master Part catalog from IndexedDB on mount (supports 10,000+ rows beyond 5MB localStorage limit)
+  useEffect(() => {
+    let mounted = true;
+    loadPersistedMasterParts<PartRecord>().then((persisted) => {
+      if (!mounted || !persisted || persisted.length === 0) return;
+      const normalized = persisted.map((p) => {
+        const wh = normalizeWarehouseCode(p.warehouse || p.supplier);
+        const sc = p.stockCode || p.partNumber;
+        return {
+          ...p,
+          warehouse: wh,
+          supplier: wh,
+          barcodeValue: buildCombinedBarcode(sc, wh),
+        };
+      });
+      setParts((prev) => (normalized.length >= prev.length ? normalized : prev));
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const [transactions, setTransactions] = useState<LabelTransactionRecord[]>(() => {
     try {
       const saved = localStorage.getItem('AGM_LOCAL_TRX_CACHE');
@@ -119,12 +144,25 @@ export function AppContent() {
   });
   const [transactionsLoading, setTransactionsLoading] = useState<boolean>(false);
 
-  // RBAC: Active Session (ADMIN vs STOREMAN), Username/Password Authentication & Staff Accounts
+  // RBAC: Active Session (ADMIN vs STOREMAN), Username/Password Authentication, 5-Minute Auto Logout & Staff Accounts
+  const AUTO_LOGOUT_MS = 5 * 60 * 1000; // 5 minutes
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [loginPrefillUser, setLoginPrefillUser] = useState<string>('');
+  const [logoutNotice, setLogoutNotice] = useState<string | null>(null);
+  const [remainingIdleSeconds, setRemainingIdleSeconds] = useState<number>(300);
+  const lastActivityRef = React.useRef<number>(Date.now());
+
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('AGM_IS_AUTHENTICATED_V1') === 'true';
+      const authed = localStorage.getItem('AGM_IS_AUTHENTICATED_V1') === 'true';
+      if (!authed) return false;
+      const lastTs = Number(localStorage.getItem('AGM_LAST_ACTIVITY_TS') || 0);
+      if (lastTs > 0 && Date.now() - lastTs >= 5 * 60 * 1000) {
+        localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
+        localStorage.removeItem('AGM_LAST_ACTIVITY_TS');
+        return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -204,50 +242,12 @@ export function AppContent() {
 
   const storedJob = isStandalonePrintTab ? loadThermalPrintJob() : null;
 
-  // Initial print queue pre-populated with 2 realistic 70x50mm items so user can inspect immediately
+  // Initial print queue ALWAYS starts empty [] at the beginning before user selects or adds any items
+  // (Only the standalone print tab ?agm_print=1 loads storedJob.queue to execute window.print())
   const [queue, setQueue] = useState<LabelQueueItem[]>(() =>
-    storedJob && Array.isArray(storedJob.queue) && storedJob.queue.length > 0
+    isStandalonePrintTab && storedJob && Array.isArray(storedJob.queue)
       ? storedJob.queue
-      : [
-          {
-            queueId: 'init-1',
-            stockCode: DEMO_MASTER_PARTS[0].stockCode,
-            partNumber: DEMO_MASTER_PARTS[0].partNumber,
-            partName: DEMO_MASTER_PARTS[0].partName,
-            category: DEMO_MASTER_PARTS[0].category,
-            unit: DEMO_MASTER_PARTS[0].unit,
-            qtyPerLabel: DEMO_MASTER_PARTS[0].standardPack,
-            lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-A01`,
-            rackLocation: DEMO_MASTER_PARTS[0].rackLocation,
-            warehouse: DEMO_MASTER_PARTS[0].warehouse,
-            barcodeValue: buildCombinedBarcode(
-              DEMO_MASTER_PARTS[0].stockCode,
-              DEMO_MASTER_PARTS[0].warehouse
-            ),
-            prodDate: today,
-            qcStatus: 'PASSED',
-            copies: 2,
-          },
-          {
-            queueId: 'init-2',
-            stockCode: DEMO_MASTER_PARTS[1].stockCode,
-            partNumber: DEMO_MASTER_PARTS[1].partNumber,
-            partName: DEMO_MASTER_PARTS[1].partName,
-            category: DEMO_MASTER_PARTS[1].category,
-            unit: DEMO_MASTER_PARTS[1].unit,
-            qtyPerLabel: DEMO_MASTER_PARTS[1].standardPack,
-            lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-B02`,
-            rackLocation: DEMO_MASTER_PARTS[1].rackLocation,
-            warehouse: DEMO_MASTER_PARTS[1].warehouse,
-            barcodeValue: buildCombinedBarcode(
-              DEMO_MASTER_PARTS[1].stockCode,
-              DEMO_MASTER_PARTS[1].warehouse
-            ),
-            prodDate: today,
-            qcStatus: 'PASSED',
-            copies: 1,
-          },
-        ]
+      : []
   );
 
   const [settings, setSettings] = useState<ThermalLabelSettings>(() =>
@@ -258,7 +258,7 @@ export function AppContent() {
           heightMm: 50,
           gapMm: 3,
           marginSideMm: 1.5,
-          codeMode: 'BARCODE_ONLY',
+          codeMode: 'QR_ONLY',
           showSupplier: true,
           showRackLocation: true,
           showQcBadge: true,
@@ -315,8 +315,7 @@ export function AppContent() {
     const partsPath = 'parts';
     const q = query(
       collection(db, partsPath),
-      where('ownerId', '==', uid),
-      limit(100)
+      where('ownerId', '==', uid)
     );
 
     const unsubscribe = onSnapshot(
@@ -343,13 +342,26 @@ export function AppContent() {
             updatedAt: data.updatedAt,
           };
         });
-        loaded.sort((a, b) => a.stockCode.localeCompare(b.stockCode));
-        setParts(loaded);
-        try {
-          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(loaded));
-        } catch {
-          // Ignore quota errors
-        }
+        setParts((prev) => {
+          if (loaded.length === 0 && prev.length > 0) {
+            return prev;
+          }
+          // Merge Firestore records with local bulk-imported catalog so thousands of local items are preserved
+          const map = new Map<string, PartRecord>();
+          for (const item of prev) {
+            const key = `${item.stockCode.toLowerCase()}__${item.partNumber.toLowerCase()}__${item.warehouse.toLowerCase()}__${item.rackLocation.toLowerCase()}`;
+            map.set(key, item);
+          }
+          for (const item of loaded) {
+            const key = `${item.stockCode.toLowerCase()}__${item.partNumber.toLowerCase()}__${item.warehouse.toLowerCase()}__${item.rackLocation.toLowerCase()}`;
+            map.set(key, item);
+          }
+          const merged = Array.from(map.values()).sort((a, b) =>
+            a.stockCode.localeCompare(b.stockCode)
+          );
+          void savePersistedMasterParts(merged);
+          return merged;
+        });
         setPartsLoading(false);
       },
       (error) => {
@@ -438,26 +450,20 @@ export function AppContent() {
   const handleCreatePart = async (input: PartInput) => {
     const clean = sanitizePartInput(input);
     const docId = generateSafeDocId('part');
-    if (!user) {
-      const localRecord: PartRecord = {
-        id: docId,
-        ...clean,
-        supplier: clean.warehouse,
-        ownerId: 'local',
-      };
-      setParts((prev) => {
-        const next = [...prev, localRecord].sort((a, b) =>
-          a.stockCode.localeCompare(b.stockCode)
-        );
-        try {
-          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-        return next;
-      });
-      return;
-    }
+    const localRecord: PartRecord = {
+      id: docId,
+      ...clean,
+      supplier: clean.warehouse,
+      ownerId: user?.uid || 'local',
+    };
+    setParts((prev) => {
+      const next = [...prev, localRecord].sort((a, b) =>
+        a.stockCode.localeCompare(b.stockCode)
+      );
+      void savePersistedMasterParts(next);
+      return next;
+    });
+    if (!user) return;
     const path = `parts/${docId}`;
     try {
       await setDoc(doc(db, 'parts', docId), {
@@ -471,73 +477,94 @@ export function AppContent() {
     }
   };
 
-  const handleBulkCreateParts = async (inputs: PartInput[]) => {
-    const slice = inputs.slice(0, 25);
-    if (!user) {
-      const newRecords: PartRecord[] = slice.map((raw) => {
-        const clean = sanitizePartInput(raw);
-        return {
-          id: generateSafeDocId('part'),
-          ...clean,
-          supplier: clean.warehouse,
-          ownerId: 'local',
-        };
-      });
-      setParts((prev) => {
-        const next = [...prev, ...newRecords].sort((a, b) =>
-          a.stockCode.localeCompare(b.stockCode)
-        );
-        try {
-          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-        return next;
-      });
-      return;
-    }
-    const batch = writeBatch(db);
-    for (const raw of slice) {
+  const handleBulkCreateParts = async (
+    inputs: PartInput[],
+    replaceExisting: boolean = false
+  ) => {
+    if (inputs.length === 0) return;
+
+    const newRecords: PartRecord[] = inputs.map((raw, idx) => {
       const clean = sanitizePartInput(raw);
-      const docId = generateSafeDocId('part');
-      batch.set(doc(db, 'parts', docId), {
+      return {
+        id: `part_${Date.now()}_${idx}_${Math.random()
+          .toString(36)
+          .replace(/[^a-z0-9]/g, '')
+          .slice(0, 5)}`,
         ...clean,
-        ownerId: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        supplier: clean.warehouse,
+        ownerId: user?.uid || 'local',
+      };
+    });
+
+    setParts((prev) => {
+      const next = (replaceExisting ? newRecords : [...prev, ...newRecords]).sort(
+        (a, b) => a.stockCode.localeCompare(b.stockCode)
+      );
+      void savePersistedMasterParts(next);
+      return next;
+    });
+
+    // If connected to Google Cloud, sync in background batches (Firestore max 500 ops/batch)
+    if (user) {
+      const uid = user.uid;
+      const CHUNK_SIZE = 400;
+      // Sync up to 1,200 documents to Firestore in the background while IndexedDB + localStorage hold all thousands of items
+      const cloudTarget = newRecords.slice(0, 1200);
+      void (async () => {
+        for (let i = 0; i < cloudTarget.length; i += CHUNK_SIZE) {
+          const chunk = cloudTarget.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const rec of chunk) {
+            batch.set(doc(db, 'parts', rec.id), {
+              stockCode: rec.stockCode,
+              partNumber: rec.partNumber,
+              partName: rec.partName,
+              category: rec.category,
+              unit: rec.unit,
+              standardPack: rec.standardPack,
+              rackLocation: rec.rackLocation,
+              warehouse: rec.warehouse,
+              supplier: rec.warehouse,
+              barcodeValue: rec.barcodeValue,
+              ownerId: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          try {
+            await batch.commit();
+          } catch {
+            // Stop further cloud batches if Firestore quota is reached; local IndexedDB holds 100% of items
+            break;
+          }
+        }
+      })();
     }
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'parts');
-    }
+  };
+
+  const handleClearAllParts = async () => {
+    setParts([]);
+    await savePersistedMasterParts([]);
   };
 
   const handleUpdatePart = async (id: string, input: PartInput) => {
     const clean = sanitizePartInput(input);
-    if (!user) {
-      setParts((prev) => {
-        const next = prev
-          .map((p) =>
-            p.id === id
-              ? {
-                  ...p,
-                  ...clean,
-                  supplier: clean.warehouse,
-                }
-              : p
-          )
-          .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
-        try {
-          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-        return next;
-      });
-      return;
-    }
+    setParts((prev) => {
+      const next = prev
+        .map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                ...clean,
+                supplier: clean.warehouse,
+              }
+            : p
+        )
+        .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
+      void savePersistedMasterParts(next);
+      return next;
+    });
+    if (!user || id.startsWith('part_')) return;
     const path = `parts/${id}`;
     try {
       await updateDoc(doc(db, 'parts', id), {
@@ -559,23 +586,17 @@ export function AppContent() {
   };
 
   const handleDeletePart = async (id: string) => {
-    if (!user) {
-      setParts((prev) => {
-        const next = prev.filter((p) => p.id !== id);
-        try {
-          localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-        return next;
-      });
-      return;
-    }
+    setParts((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      void savePersistedMasterParts(next);
+      return next;
+    });
+    if (!user) return;
     const path = `parts/${id}`;
     try {
       await deleteDoc(doc(db, 'parts', id));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+    } catch {
+      // Ignore if doc only existed in local bulk import
     }
   };
 
@@ -613,7 +634,7 @@ export function AppContent() {
     setActiveTab('PRINT_STATION');
   };
 
-  // Execute Print & Save Transaction to Firestore
+  // Execute Print & Save Transaction to Firestore & Local Cache
   const handleExecutePrintAndSaveTransaction = async ({
     transactionType,
     operatorName,
@@ -628,10 +649,7 @@ export function AppContent() {
     ).padStart(3, '0')}`.slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.CODE_MAX);
     setLastTransactionCode(trxCode);
 
-    if (!user) {
-      // Allow local thermal printing even if not logged in yet
-      return trxCode;
-    }
+    if (queue.length === 0) return trxCode;
 
     const first = queue[0];
     const totalItems = Math.min(500, Math.max(1, queue.length));
@@ -659,53 +677,93 @@ export function AppContent() {
       );
 
     const docId = generateSafeDocId('trx');
+    const cleanOperator =
+      operatorName
+        .trim()
+        .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.OPERATOR_MAX) ||
+      activeSession.fullName ||
+      'Operator QC';
+    const cleanReference =
+      referenceNo
+        .trim()
+        .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.REFERENCE_MAX) ||
+      `PO-${today.replace(/-/g, '')}-001`;
+
+    const localTrx: LabelTransactionRecord = {
+      id: docId,
+      transactionCode: trxCode,
+      transactionType,
+      operatorName: cleanOperator,
+      referenceNo: cleanReference,
+      totalItems,
+      totalLabelsPrinted,
+      labelWidthMm: Math.min(150, Math.max(20, Math.round(settings.widthMm))),
+      labelHeightMm: Math.min(150, Math.max(20, Math.round(settings.heightMm))),
+      gapMm: Math.min(20, Math.max(0, Math.round(settings.gapMm))),
+      primaryPartNumber:
+        (first.partNumber || first.stockCode || 'PRT-001')
+          .trim()
+          .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NUMBER_MAX) || 'PRT-001',
+      primaryPartName:
+        (first.partName || 'Komponen')
+          .trim()
+          .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX) || 'Komponen',
+      lotNumber:
+        (first.lotNumber || 'LOT-01')
+          .trim()
+          .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.LOT_MAX) || 'LOT-01',
+      qtyPerLabel: Math.min(
+        1000000,
+        Math.max(1, Math.round(first.qtyPerLabel || 1))
+      ),
+      unit:
+        (first.unit || 'PCS')
+          .trim()
+          .slice(0, BLUEPRINT_CONSTRAINTS.PART.UNIT_MAX) || 'PCS',
+      rackLocation:
+        (first.rackLocation || 'RAK-A01')
+          .trim()
+          .slice(0, BLUEPRINT_CONSTRAINTS.PART.RACK_MAX) || 'RAK-A01',
+      itemsSummary,
+      partNumbers: partNumbers.length > 0 ? partNumbers : ['PRT-001'],
+      ownerId: user?.uid || 'local',
+    };
+
+    setTransactions((prev) => {
+      const next = [localTrx, ...prev];
+      try {
+        localStorage.setItem('AGM_LOCAL_TRX_CACHE', JSON.stringify(next));
+      } catch {
+        // Ignore quota errors
+      }
+      return next;
+    });
+
+    if (!user) {
+      return trxCode;
+    }
+
     const path = `label_transactions/${docId}`;
 
     try {
       await setDoc(doc(db, 'label_transactions', docId), {
-        transactionCode: trxCode,
-        transactionType,
-        operatorName:
-          operatorName
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.OPERATOR_MAX) ||
-          'Operator QC',
-        referenceNo:
-          referenceNo
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.REFERENCE_MAX) ||
-          'REF-001',
-        totalItems,
-        totalLabelsPrinted,
-        labelWidthMm: Math.min(150, Math.max(20, Math.round(settings.widthMm))),
-        labelHeightMm: Math.min(150, Math.max(20, Math.round(settings.heightMm))),
-        gapMm: Math.min(20, Math.max(0, Math.round(settings.gapMm))),
-        primaryPartNumber:
-          (first.partNumber || first.stockCode || 'PRT-001')
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NUMBER_MAX) || 'PRT-001',
-        primaryPartName:
-          (first.partName || 'Komponen')
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX) || 'Komponen',
-        lotNumber:
-          (first.lotNumber || 'LOT-01')
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.LOT_MAX) || 'LOT-01',
-        qtyPerLabel: Math.min(
-          1000000,
-          Math.max(1, Math.round(first.qtyPerLabel || 1))
-        ),
-        unit:
-          (first.unit || 'PCS')
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.PART.UNIT_MAX) || 'PCS',
-        rackLocation:
-          (first.rackLocation || 'RAK-A01')
-            .trim()
-            .slice(0, BLUEPRINT_CONSTRAINTS.PART.RACK_MAX) || 'RAK-A01',
-        itemsSummary,
-        partNumbers: partNumbers.length > 0 ? partNumbers : ['PRT-001'],
+        transactionCode: localTrx.transactionCode,
+        transactionType: localTrx.transactionType,
+        operatorName: localTrx.operatorName,
+        referenceNo: localTrx.referenceNo,
+        totalItems: localTrx.totalItems,
+        totalLabelsPrinted: localTrx.totalLabelsPrinted,
+        labelWidthMm: localTrx.labelWidthMm,
+        labelHeightMm: localTrx.labelHeightMm,
+        gapMm: localTrx.gapMm,
+        primaryPartNumber: localTrx.primaryPartNumber,
+        primaryPartName: localTrx.primaryPartName,
+        lotNumber: localTrx.lotNumber,
+        qtyPerLabel: localTrx.qtyPerLabel,
+        unit: localTrx.unit,
+        rackLocation: localTrx.rackLocation,
+        itemsSummary: localTrx.itemsSummary,
+        partNumbers: localTrx.partNumbers,
         ownerId: user.uid,
         createdAt: serverTimestamp(),
       });
@@ -895,24 +953,97 @@ export function AppContent() {
   }, [authReady, user?.uid]);
 
   const handleSwitchSession = (session: ActiveStaffSession) => {
+    const now = Date.now();
+    lastActivityRef.current = now;
+    setRemainingIdleSeconds(300);
+    setLogoutNotice(null);
+    setQueue([]);
     setActiveSession(session);
     setIsAuthenticated(true);
     try {
       localStorage.setItem('AGM_ACTIVE_STAFF_SESSION', JSON.stringify(session));
       localStorage.setItem('AGM_IS_AUTHENTICATED_V1', 'true');
+      localStorage.setItem('AGM_LAST_ACTIVITY_TS', String(now));
     } catch {
       // Ignore
     }
   };
 
-  const handleLogoutSession = () => {
+  const handleLogoutSession = (reason?: string) => {
     setIsAuthenticated(false);
+    setLoginModalOpen(false);
+    setQueue([]);
+    setLogoutNotice(
+      typeof reason === 'string' && reason
+        ? reason
+        : 'Anda telah berhasil keluar (Logout) dari sesi aplikasi.'
+    );
     try {
       localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
+      localStorage.removeItem('AGM_LAST_ACTIVITY_TS');
     } catch {
       // Ignore
     }
   };
+
+  // 5-Minute Inactivity Auto-Logout Watcher
+  useEffect(() => {
+    if (!isAuthenticated || isStandalonePrintTab) return;
+
+    const now = Date.now();
+    const savedTs = Number(localStorage.getItem('AGM_LAST_ACTIVITY_TS') || 0);
+    lastActivityRef.current = savedTs > 0 && now - savedTs < AUTO_LOGOUT_MS ? savedTs : now;
+    try {
+      localStorage.setItem('AGM_LAST_ACTIVITY_TS', String(lastActivityRef.current));
+    } catch {
+      // Ignore
+    }
+
+    let lastRecorded = lastActivityRef.current;
+    const registerActivity = () => {
+      const current = Date.now();
+      lastActivityRef.current = current;
+      if (current - lastRecorded >= 1000) {
+        lastRecorded = current;
+        setRemainingIdleSeconds(300);
+        try {
+          localStorage.setItem('AGM_LAST_ACTIVITY_TS', String(current));
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    const events = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    events.forEach((evt) =>
+      window.addEventListener(evt, registerActivity, { passive: true })
+    );
+
+    const interval = window.setInterval(() => {
+      const elapsed = Date.now() - lastActivityRef.current;
+      const secsLeft = Math.max(0, Math.ceil((AUTO_LOGOUT_MS - elapsed) / 1000));
+      setRemainingIdleSeconds(secsLeft);
+      if (elapsed >= AUTO_LOGOUT_MS) {
+        handleLogoutSession(
+          'Sesi Anda telah keluar otomatis (Auto Logout) karena tidak ada aktivitas selama 5 menit.'
+        );
+      }
+    }, 1000);
+
+    return () => {
+      events.forEach((evt) =>
+        window.removeEventListener(evt, registerActivity)
+      );
+      window.clearInterval(interval);
+    };
+  }, [isAuthenticated, isStandalonePrintTab, AUTO_LOGOUT_MS]);
 
   const handleOpenLoginModal = (prefillUsername?: string) => {
     setLoginPrefillUser(prefillUsername || '');
@@ -1313,6 +1444,7 @@ export function AppContent() {
         staffAccounts={staffAccounts}
         onLoginSuccess={handleSwitchSession}
         onCompleteFirstLoginReset={handleCompleteFirstLoginReset}
+        logoutNotice={logoutNotice}
       />
     );
   }
@@ -1331,9 +1463,9 @@ export function AppContent() {
         `}
       </style>
 
-      {/* Top Bar Contract: strictly 3 zones separated by gap-8 (hidden during print) */}
-      <header className="no-print bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text element Brand wordmark */}
+      {/* Responsive Top Bar (hidden during print) */}
+      <header className="no-print bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-y-3 gap-x-6">
+        {/* Zone 1: Brand wordmark */}
         <a
           href="#print-station"
           onClick={(e) => {
@@ -1345,17 +1477,17 @@ export function AppContent() {
           Label Pro
         </a>
 
-        {/* Zone 2: 4 clean single-line navigation links */}
-        <nav className="flex items-center gap-6 text-sm font-medium text-slate-600 overflow-x-auto">
+        {/* Zone 2: Navigation links (wraps cleanly on smaller screens so nothing is hidden) */}
+        <nav className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm font-medium text-slate-600">
           <a
             href="#print-station"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('PRINT_STATION');
             }}
-            className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 ${
+            className={`hover:text-slate-900 transition-colors whitespace-nowrap py-1 ${
               activeTab === 'PRINT_STATION'
-                ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600'
+                ? 'text-slate-900 font-semibold underline underline-offset-8 decoration-2 decoration-blue-600'
                 : ''
             }`}
           >
@@ -1368,13 +1500,13 @@ export function AppContent() {
               e.preventDefault();
               setActiveTab('MASTER_PART');
             }}
-            className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 ${
+            className={`hover:text-slate-900 transition-colors whitespace-nowrap py-1 ${
               activeTab === 'MASTER_PART'
-                ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600'
+                ? 'text-slate-900 font-semibold underline underline-offset-8 decoration-2 decoration-blue-600'
                 : ''
             }`}
           >
-            Master Part ({parts.length})
+            Master Part ({parts.length.toLocaleString('id-ID')})
           </a>
 
           <a
@@ -1383,13 +1515,13 @@ export function AppContent() {
               e.preventDefault();
               setActiveTab('TRANSACTIONS');
             }}
-            className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 ${
+            className={`hover:text-slate-900 transition-colors whitespace-nowrap py-1 ${
               activeTab === 'TRANSACTIONS'
-                ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600'
+                ? 'text-slate-900 font-semibold underline underline-offset-8 decoration-2 decoration-blue-600'
                 : ''
             }`}
           >
-            Transaksi Label ({transactions.length})
+            Transaksi Label ({transactions.length.toLocaleString('id-ID')})
           </a>
 
           <a
@@ -1398,22 +1530,37 @@ export function AppContent() {
               e.preventDefault();
               setActiveTab('ACCESS_CONTROL');
             }}
-            className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 py-1 ${
+            className={`hover:text-slate-900 transition-colors whitespace-nowrap py-1 ${
               activeTab === 'ACCESS_CONTROL'
-                ? 'text-slate-900 underline underline-offset-8 decoration-2 decoration-blue-600'
+                ? 'text-slate-900 font-semibold underline underline-offset-8 decoration-2 decoration-blue-600'
                 : ''
             }`}
           >
-            Login & Hak Akses ({activeSession.role})
+            {activeSession.role === 'ADMIN'
+              ? `Login & Hak Akses (${activeSession.role})`
+              : 'Reset Password'}
           </a>
         </nav>
 
-        {/* Zone 3: 1 Primary Action (Active Role & Login Modal Trigger) */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Active Role, 5-Min Auto-Logout Timer & Logout Button */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-mono font-semibold rounded-lg border tabular-nums ${
+              remainingIdleSeconds <= 60
+                ? 'bg-red-50 text-red-700 border-red-200 animate-pulse'
+                : 'bg-slate-100 text-slate-600 border-slate-200'
+            }`}
+            title="Otomatis keluar (Auto Logout) jika tidak ada aktivitas selama 5 menit"
+          >
+            Auto Logout:{' '}
+            {String(Math.floor(remainingIdleSeconds / 60)).padStart(2, '0')}:
+            {String(remainingIdleSeconds % 60).padStart(2, '0')}
+          </span>
+
           <button
             type="button"
             onClick={() => handleOpenLoginModal()}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeSession.role === 'ADMIN'
                 ? 'bg-slate-900 text-white hover:bg-slate-800'
                 : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
@@ -1426,8 +1573,8 @@ export function AppContent() {
 
           <button
             type="button"
-            onClick={handleLogoutSession}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => handleLogoutSession()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="Keluar dari sesi login saat ini"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -1437,10 +1584,10 @@ export function AppContent() {
       </header>
 
       {/* Main Content Container (hidden during print) */}
-      <main className="no-print flex-1 max-w-[1400px] w-full mx-auto px-6 py-6 space-y-6">
-        {/* Role & Cloud Sync Callout Bar */}
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs">
+      <main className="no-print flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 py-5 space-y-5 overflow-x-hidden">
+        {/* Role & Session Callout Bar */}
+        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs min-w-0">
             <span
               className={`px-2.5 py-1 font-mono font-bold rounded-md shrink-0 ${
                 activeSession.role === 'ADMIN'
@@ -1450,8 +1597,8 @@ export function AppContent() {
             >
               ROLE: {activeSession.role}
             </span>
-            <div className="text-slate-600">
-              Petugas Aktif: <strong className="text-slate-900">{activeSession.fullName}</strong> ({activeSession.warehouseAssigned}) ·{' '}
+            <div className="text-slate-600 break-words">
+              Petugas Aktif: <strong className="text-slate-900">{activeSession.fullName}</strong> (Warehouse: <strong className="font-mono text-slate-900">{activeSession.warehouseAssigned}</strong>) ·{' '}
               {activeSession.role === 'ADMIN'
                 ? 'Akses Penuh (Dapat mengatur hak akses Storeman & Master Part)'
                 : 'Akses Operasional Storeman (Sesuai izin yang diatur Admin)'}
@@ -1461,14 +1608,25 @@ export function AppContent() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('ACCESS_CONTROL')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
             >
               <Shield className="w-3.5 h-3.5" />
-              Atur Hak Akses
+              {activeSession.role === 'ADMIN'
+                ? 'Atur Hak Akses'
+                : 'Reset / Ganti Password'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleLogoutSession()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Logout ({String(Math.floor(remainingIdleSeconds / 60)).padStart(2, '0')}:{String(remainingIdleSeconds % 60).padStart(2, '0')})
             </button>
           </div>
         </div>
@@ -1484,6 +1642,7 @@ export function AppContent() {
             permissions={activePermissions}
             activeSession={activeSession}
             availableWarehouses={availableWarehouses}
+            transactionsCount={transactions.length}
           />
         )}
 
@@ -1495,6 +1654,7 @@ export function AppContent() {
             onUpdatePart={handleUpdatePart}
             onDeletePart={handleDeletePart}
             onBulkCreateParts={handleBulkCreateParts}
+            onClearAllParts={handleClearAllParts}
             onAddPartsToPrintQueue={handleAddPartsToPrintQueue}
             permissions={activePermissions}
             activeRole={activeSession.role}

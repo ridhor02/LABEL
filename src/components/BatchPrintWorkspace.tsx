@@ -56,6 +56,7 @@ interface BatchPrintWorkspaceProps {
   permissions?: RolePermissionMatrix;
   activeSession?: ActiveStaffSession;
   availableWarehouses?: string[];
+  transactionsCount?: number;
 }
 
 const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
@@ -96,6 +97,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   onExecutePrintAndSaveTransaction,
   permissions = ADMIN_ALL_PERMISSIONS,
   activeSession,
+  transactionsCount = 0,
 }) => {
   const isAdmin = (activeSession?.role || 'ADMIN') === 'ADMIN';
   const userWarehouse = normalizeWarehouseCode(activeSession?.warehouseAssigned);
@@ -106,30 +108,66 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   // Only the 3 official warehouses: LBR1, SPT1, IDMG
   const warehouseOptions = STANDARD_WAREHOUSES;
 
+  const today = new Date().toISOString().slice(0, 10);
+  const todayCompact = today.replace(/-/g, '');
+  const dailySeqStorageKey = `AGM_DAILY_PO_SEQ_${todayCompact}`;
+
   const [selectedPartIdToAdd, setSelectedPartIdToAdd] = useState<string>('');
+  const [partSearchFilter, setPartSearchFilter] = useState<string>('');
   const [transactionType, setTransactionType] = useState<TransactionType>('INCOMING');
-  const [operatorName, setOperatorName] = useState<string>(
-    activeSession?.fullName || 'Operator Gudang AGM'
+
+  // Nama Operator otomatis menyesuaikan nama akun yang sedang login
+  const loggedInOperatorName = activeSession?.fullName
+    ? activeSession.fullName
+    : activeSession?.username || 'Operator Gudang AGM';
+  const [operatorName, setOperatorName] = useState<string>(loggedInOperatorName);
+
+  // Nomor urut otomatis gabungan PO-tanggal-nomor_urut (misal: PO-20261210-001)
+  const [poSequence, setPoSequence] = useState<number>(() => {
+    try {
+      const savedSeq = Number(localStorage.getItem(dailySeqStorageKey) || 0);
+      return Math.max(1, savedSeq, transactionsCount + 1);
+    } catch {
+      return Math.max(1, transactionsCount + 1);
+    }
+  });
+
+  const buildAutoPoReference = (seq: number) =>
+    `PO-${todayCompact}-${String(seq).padStart(3, '0')}`;
+
+  const [referenceNo, setReferenceNo] = useState<string>(() =>
+    buildAutoPoReference(poSequence)
   );
-  const [referenceNo, setReferenceNo] = useState<string>(
-    `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-01`
-  );
+
   const [isPrinting, setIsPrinting] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
-  const [showSettingsPanel, setShowSettingsPanel] = useState<boolean>(true);
+  const [showSettingsPanel, setShowSettingsPanel] = useState<boolean>(false);
   const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
   const [activeTrxCode, setActiveTrxCode] = useState<string>(
-    `TRX-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-001`
+    `TRX-${todayCompact}-001`
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const today = new Date().toISOString().slice(0, 10);
-
-  // Sync operator name, normalize legacy warehouses, & enforce non-admin warehouse on queue items
+  // Keep PO sequence synchronized if transactionsCount increases
   React.useEffect(() => {
-    if (activeSession?.fullName) {
-      setOperatorName(activeSession.fullName);
-    }
+    setPoSequence((prev) => {
+      let savedSeq = 0;
+      try {
+        savedSeq = Number(localStorage.getItem(dailySeqStorageKey) || 0);
+      } catch {
+        // Ignore
+      }
+      const next = Math.max(prev, savedSeq, transactionsCount + 1);
+      setReferenceNo(buildAutoPoReference(next));
+      return next;
+    });
+  }, [transactionsCount, dailySeqStorageKey, todayCompact]);
+
+  // Sync operator name to logged-in user, normalize legacy warehouses, & enforce non-admin warehouse on queue items
+  React.useEffect(() => {
+    setOperatorName(
+      activeSession?.fullName || activeSession?.username || 'Operator Gudang AGM'
+    );
     setQueue((prev) =>
       prev.map((item) => {
         const targetWh = !isAdmin
@@ -310,15 +348,32 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     // 2. Open the output modal and save the transaction in the background
     setPrintModalOpen(true);
     setIsPrinting(true);
+    const currentRefNo = referenceNo.trim() || buildAutoPoReference(poSequence);
+    const currentOperator =
+      activeSession?.fullName ||
+      activeSession?.username ||
+      operatorName.trim() ||
+      'Operator Gudang AGM';
+
+    // Advance PO-date-sequence number automatically for the next print transaction
+    const nextSeq = poSequence + 1;
+    setPoSequence(nextSeq);
+    setReferenceNo(buildAutoPoReference(nextSeq));
+    try {
+      localStorage.setItem(dailySeqStorageKey, String(nextSeq));
+    } catch {
+      // Ignore quota error
+    }
+
     onExecutePrintAndSaveTransaction({
       transactionType,
-      operatorName: operatorName.trim() || 'Operator Gudang AGM',
-      referenceNo: referenceNo.trim() || 'REF-MANUAL',
+      operatorName: currentOperator,
+      referenceNo: currentRefNo,
     })
       .then((trxCode) => {
         setActiveTrxCode(trxCode);
         setBannerMessage(
-          `Transaksi ${trxCode} berhasil disimpan (${totalStickerCopies} keping label Landscape ${settings.widthMm}x${settings.heightMm}mm - PT Antang Gunung Meratus).`
+          `Transaksi ${trxCode} (Ref: ${currentRefNo} · Operator: ${currentOperator}) berhasil disimpan (${totalStickerCopies} keping label Landscape ${settings.widthMm}x${settings.heightMm}mm).`
         );
       })
       .catch((err) => {
@@ -465,7 +520,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   heightMm: 50,
                   gapMm: 3,
                   marginSideMm: 1.5,
-                  codeMode: 'BARCODE_ONLY',
+                  codeMode: 'QR_ONLY',
                   showSupplier: true,
                   showRackLocation: true,
                   showQcBadge: true,
@@ -524,8 +579,8 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 text-xs">
-            <div className="lg:col-span-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 text-xs">
+            <div className="sm:col-span-2 lg:col-span-2">
               <label className="block font-semibold text-blue-700 mb-1">
                 Orientasi Cetak Default (Landscape)
               </label>
@@ -629,11 +684,11 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                 }
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
               >
-                <option value="BARCODE_ONLY">
-                  Barcode 1D Lebar Penuh (Paling Jelas Di-Scan)
-                </option>
+                <option value="QR_ONLY">QR Code 2D (Default)</option>
                 <option value="BARCODE_AND_QR">Barcode 1D + QR Code 2D</option>
-                <option value="QR_ONLY">QR Code 2D Saja</option>
+                <option value="BARCODE_ONLY">
+                  Barcode 1D Lebar Penuh
+                </option>
               </select>
             </div>
           </div>
@@ -706,13 +761,13 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       {/* Main Two-Column Split: Left (Batch Queue & Metadata) | Right (Live 70x50mm Thermal Roll + Gap Preview) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN (7 cols): Transaction Info & Multi-Item Batch Editor */}
-        <div className="xl:col-span-7 space-y-5">
+        <div className="xl:col-span-7 min-w-0 space-y-5">
           {/* Transaction Header Form */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 min-w-0 overflow-hidden">
             <h2 className="text-sm font-bold text-slate-900 mb-3">
               1. Informasi Transaksi Label (Tercatat di Riwayat Transaksi)
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Jenis Transaksi
@@ -734,38 +789,38 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  No. Referensi (PO / WO / SJ)
+                  No. Referensi (PO / WO / SJ) — Otomatis
                 </label>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={referenceNo}
-                  onChange={(e) => setReferenceNo(e.target.value)}
-                  placeholder="Misal: PO-2026-0891"
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
-                />
+                <div className="w-full px-3 py-2 font-mono font-bold bg-slate-100 border border-slate-300 text-slate-900 rounded-lg flex flex-wrap items-center justify-between gap-2 select-all">
+                  <span className="break-all">{referenceNo}</span>
+                  <span className="text-[10px] font-sans font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded shrink-0">
+                    PO-Tanggal-Urut #{String(poSequence).padStart(3, '0')}
+                  </span>
+                </div>
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Nama Operator / Petugas Gudang
+                  Nama Operator / Petugas Gudang (Sesuai Login)
                 </label>
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={operatorName}
-                  onChange={(e) => setOperatorName(e.target.value)}
-                  placeholder="Misal: Budi S. (LBR1)"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
-                />
+                <div
+                  className="w-full px-3 py-2 font-semibold bg-amber-50/70 border border-amber-300 text-slate-900 rounded-lg flex flex-wrap items-center justify-between gap-2 select-none"
+                  title="Otomatis terisi sesuai nama pengguna yang sedang login"
+                >
+                  <span className="break-words">{loggedInOperatorName}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                    <Lock className="w-3 h-3 text-amber-700" />
+                    {activeSession?.username || 'login'}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
 
           {/* Multi-Item Print Queue Card */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="bg-white border border-slate-200 rounded-xl p-5 min-w-0 overflow-hidden">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-bold text-slate-900">
                   2. Daftar Item yang Akan Dicetak ({totalUniqueItems} Item · {totalStickerCopies} Keping Label)
                 </h2>
@@ -816,44 +871,101 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               </div>
             </div>
 
-            {/* Quick Add Toolbar */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 my-4">
-              <select
-                value={selectedPartIdToAdd}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedPartIdToAdd(val);
-                  if (val) handleAddFromMasterPart(val);
-                }}
-                className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-slate-900"
-              >
-                <option value="">
-                  + Pilih & Tambah Item dari Master Part ({parts.length} part tersedia)...
-                </option>
-                {parts.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.stockCode || p.partNumber} ({p.partNumber}) — {p.partName} [{normalizeWarehouseCode(p.warehouse)} · {p.rackLocation}]
-                  </option>
-                ))}
-              </select>
+            {/* Quick Add Toolbar — Responsive 2-Row Box (Never overflows card boundaries) */}
+            <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 my-4 space-y-2.5 min-w-0">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 min-w-0">
+                <div className="md:col-span-5 min-w-0">
+                  <input
+                    type="text"
+                    value={partSearchFilter}
+                    onChange={(e) => setPartSearchFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const q = partSearchFilter.trim().toLowerCase();
+                        if (!q) return;
+                        const match = parts.find(
+                          (p) =>
+                            (p.stockCode || '').toLowerCase().includes(q) ||
+                            p.partNumber.toLowerCase().includes(q) ||
+                            p.partName.toLowerCase().includes(q)
+                        );
+                        if (match) {
+                          handleAddFromMasterPart(match.id);
+                          setPartSearchFilter('');
+                        }
+                      }
+                    }}
+                    placeholder={`Cari dari ${parts.length.toLocaleString('id-ID')} Part (Enter = Tambah)...`}
+                    className="w-full min-w-0 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+                  />
+                </div>
 
-              <button
-                type="button"
-                onClick={handleAddManualBlankItem}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Baris Manual
-              </button>
+                <div className="md:col-span-7 min-w-0">
+                  <select
+                    value={selectedPartIdToAdd}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedPartIdToAdd(val);
+                      if (val) handleAddFromMasterPart(val);
+                    }}
+                    className="w-full min-w-0 max-w-full truncate px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+                  >
+                    <option value="">
+                      + Pilih & Tambah Item dari Master Part ({parts.length.toLocaleString('id-ID')} part tersedia)...
+                    </option>
+                    {(() => {
+                      const q = partSearchFilter.trim().toLowerCase();
+                      const filtered = q
+                        ? parts.filter(
+                            (p) =>
+                              (p.stockCode || '').toLowerCase().includes(q) ||
+                              p.partNumber.toLowerCase().includes(q) ||
+                              p.partName.toLowerCase().includes(q) ||
+                              p.rackLocation.toLowerCase().includes(q)
+                          )
+                        : parts;
+                      return filtered.slice(0, 300).map((p) => {
+                        const shortName =
+                          p.partName.length > 48
+                            ? `${p.partName.slice(0, 48)}...`
+                            : p.partName;
+                        return (
+                          <option key={p.id} value={p.id}>
+                            {p.stockCode || p.partNumber} ({p.partNumber}) — {shortName} [{normalizeWarehouseCode(p.warehouse)} · {p.rackLocation}]
+                          </option>
+                        );
+                      });
+                    })()}
+                  </select>
+                </div>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                Upload Excel
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] text-slate-500">
+                  Ketik Stock Code / Part Number lalu tekan <strong>Enter</strong>, atau pilih dari dropdown maupun tambah manual:
+                </span>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleAddManualBlankItem}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Baris Manual
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Upload Excel
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Queue Items List */}
@@ -898,14 +1010,74 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                       key={item.queueId}
                       className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 hover:bg-white transition-colors space-y-3"
                     >
-                      {/* Row 1: Index + Stock Code + Part Number + Copy Stepper */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200/80">
-                        <div className="flex flex-wrap items-center gap-2 text-xs flex-1">
-                          <span className="font-mono font-bold text-slate-500 tabular-nums">
-                            #{idx + 1}.
+                      {/* Row 1: Top bar (Index + Copy Stepper) & 3-Column Identity Grid */}
+                      <div className="space-y-2.5 pb-2.5 border-b border-slate-200/80">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-200/80 font-mono text-xs font-bold text-slate-800 tabular-nums">
+                            Item #{idx + 1}
                           </span>
+
+                          {/* Copy Count Stepper & Remove */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              Jml Label:
+                            </span>
+                            <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateQueueItem(item.queueId, {
+                                    copies: Math.max(1, item.copies - 1),
+                                  })
+                                }
+                                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                                title="Kurangi Jumlah Copy"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={item.copies}
+                                onChange={(e) =>
+                                  updateQueueItem(item.queueId, {
+                                    copies: Math.max(
+                                      1,
+                                      Math.min(100, Number(e.target.value) || 1)
+                                    ),
+                                  })
+                                }
+                                className="w-11 text-center font-mono text-xs font-bold text-slate-900 focus:outline-none tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateQueueItem(item.queueId, {
+                                    copies: Math.min(100, item.copies + 1),
+                                  })
+                                }
+                                className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                                title="Tambah Jumlah Copy"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => removeQueueItem(item.queueId)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                              title="Hapus Item dari Antrean"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                           <div>
-                            <span className="text-[10px] font-semibold text-slate-500 block">
+                            <span className="text-[10px] font-semibold text-slate-500 block mb-0.5">
                               STOCK CODE
                             </span>
                             <input
@@ -917,12 +1089,12 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 })
                               }
                               placeholder="Stock Code"
-                              className="font-mono font-bold text-slate-900 bg-white px-2.5 py-1 border border-slate-300 rounded-md w-36 focus:outline-none focus:border-slate-900"
+                              className="w-full font-mono font-bold text-slate-900 bg-white px-2.5 py-1.5 border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                             />
                           </div>
 
                           <div>
-                            <span className="text-[10px] font-semibold text-slate-500 block">
+                            <span className="text-[10px] font-semibold text-slate-500 block mb-0.5">
                               PART NUMBER (PN)
                             </span>
                             <input
@@ -934,75 +1106,18 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 })
                               }
                               placeholder="Part Number"
-                              className="font-mono font-semibold text-slate-800 bg-white px-2.5 py-1 border border-slate-300 rounded-md w-40 focus:outline-none focus:border-slate-900"
+                              className="w-full font-mono font-semibold text-slate-800 bg-white px-2.5 py-1.5 border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
                             />
                           </div>
 
-                          <div className="flex-1 min-w-[140px]">
-                            <span className="text-[10px] font-semibold text-slate-500 block">
-                              BARCODE OTOMATIS (STOCKCODE+WAREHOUSE)
+                          <div>
+                            <span className="text-[10px] font-semibold text-slate-500 block mb-0.5">
+                              BARCODE OTOMATIS (STOCKCODE+WH)
                             </span>
-                            <div className="font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-md truncate">
+                            <div className="w-full font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1.5 rounded-md break-all">
                               {combinedBc}
                             </div>
                           </div>
-                        </div>
-
-                        {/* Copy Count Stepper & Remove */}
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[11px] font-semibold text-slate-600">
-                            Jml Label:
-                          </span>
-                          <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateQueueItem(item.queueId, {
-                                  copies: Math.max(1, item.copies - 1),
-                                })
-                              }
-                              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                              title="Kurangi Jumlah Copy"
-                            >
-                              <Minus className="w-3 h-3" />
-                            </button>
-                            <input
-                              type="number"
-                              min={1}
-                              max={100}
-                              value={item.copies}
-                              onChange={(e) =>
-                                updateQueueItem(item.queueId, {
-                                  copies: Math.max(
-                                    1,
-                                    Math.min(100, Number(e.target.value) || 1)
-                                  ),
-                                })
-                              }
-                              className="w-11 text-center font-mono text-xs font-bold text-slate-900 focus:outline-none tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateQueueItem(item.queueId, {
-                                  copies: Math.min(100, item.copies + 1),
-                                })
-                              }
-                              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                              title="Tambah Jumlah Copy"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => removeQueueItem(item.queueId)}
-                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
-                            title="Hapus Item dari Antrean"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
 
@@ -1026,7 +1141,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                       </div>
 
                       {/* Row 3: Warehouse, Lokasi Rak, Qty/Isi, Satuan, No. Lot, Tanggal */}
-                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-[11px]">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-[11px]">
                         <div>
                           <label className="block font-semibold text-slate-700 mb-0.5">
                             {isAdmin ? 'Pilih Warehouse *' : 'Warehouse (Sesuai Login)'}
@@ -1039,7 +1154,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                   warehouse: e.target.value,
                                 })
                               }
-                              className="w-full px-2 py-1 font-mono font-bold bg-white border border-blue-400 text-slate-900 rounded-md cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-600"
+                              className="w-full px-2.5 py-1.5 font-mono font-bold bg-white border border-blue-400 text-slate-900 rounded-md cursor-pointer focus:outline-none focus:ring-1 focus:ring-blue-600"
                             >
                               {Array.from(
                                 new Set([...warehouseOptions, item.warehouse])
@@ -1051,10 +1166,10 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                             </select>
                           ) : (
                             <div
-                              className="w-full px-2 py-1 font-mono font-bold bg-amber-50/80 border border-amber-300 text-amber-950 rounded-md flex items-center justify-between gap-1 select-none"
+                              className="w-full px-2.5 py-1.5 font-mono font-bold bg-amber-50/80 border border-amber-300 text-amber-950 rounded-md flex items-center justify-between gap-1 select-none"
                               title={`Otomatis terisi sesuai Warehouse pengguna login (${userWarehouse})`}
                             >
-                              <span className="truncate">{userWarehouse}</span>
+                              <span>{userWarehouse}</span>
                               <Lock className="w-3 h-3 text-amber-700 shrink-0" />
                             </div>
                           )}
@@ -1073,7 +1188,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                               })
                             }
                             placeholder="RAK-A01-02"
-                            className="w-full px-2 py-1 font-mono font-bold bg-white border border-slate-300 rounded-md"
+                            className="w-full px-2.5 py-1.5 font-mono font-bold bg-white border border-slate-300 rounded-md"
                           />
                         </div>
 
@@ -1093,7 +1208,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 ),
                               })
                             }
-                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                            className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
                           />
                         </div>
 
@@ -1109,7 +1224,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 unit: e.target.value.toUpperCase(),
                               })
                             }
-                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                            className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-md"
                           />
                         </div>
 
@@ -1125,7 +1240,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 lotNumber: e.target.value,
                               })
                             }
-                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                            className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-md"
                           />
                         </div>
 
@@ -1141,7 +1256,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                                 prodDate: e.target.value,
                               })
                             }
-                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                            className="w-full px-2.5 py-1.5 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
                           />
                         </div>
                       </div>
@@ -1154,7 +1269,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
         </div>
 
         {/* RIGHT COLUMN (5 cols): Live Thermal Roll 70x50mm + Gap Visual Simulator */}
-        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+        <div className="xl:col-span-5 min-w-0 bg-white border border-slate-200 rounded-xl p-5 overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
@@ -1234,7 +1349,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               Tambahkan item di sebelah kiri untuk melihat pratinjau roll thermal 70x50mm.
             </div>
           ) : (
-            <div className="max-h-[640px] overflow-y-auto pr-1 flex flex-col items-center">
+            <div className="max-h-[680px] w-full overflow-y-auto overflow-x-auto pr-1 flex flex-col items-center">
               {/* Thermal Roll Backing Paper Liner Container */}
               <div
                 style={{
@@ -1243,7 +1358,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   paddingTop: `${Math.max(2, settings.gapMm)}mm`,
                   paddingBottom: `${Math.max(2, settings.gapMm)}mm`,
                 }}
-                className="bg-sky-100/90 border-x-2 border-sky-300 shadow-inner flex flex-col items-center"
+                className="bg-sky-100/90 border-x-2 border-sky-300 shadow-inner flex flex-col items-center shrink-0"
               >
                 {/* Top Roll Feed Direction Header */}
                 <div className="w-full text-center font-mono text-[9px] text-sky-800 pb-1.5 border-b border-dashed border-sky-300 mb-2">
@@ -1254,31 +1369,38 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   <React.Fragment
                     key={`${entry.item.queueId}-${entry.copyNumber}`}
                   >
-                    {/* Die-cut Thermal Sticker */}
-                    <div className="relative rounded-[5px] shadow-xs overflow-hidden bg-white group">
-                      <ThermalLabel70x50
-                        item={entry.item}
-                        settings={settings}
-                        copyNumber={entry.copyNumber}
-                        totalCopies={entry.totalCopies}
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadLabelAs300DpiPng(
-                            entry.item,
-                            settings,
-                            entry.copyNumber,
-                            entry.totalCopies,
-                            activeTrxCode
-                          )
-                        }
-                        className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 bg-slate-900/90 text-white text-[10px] font-medium px-2 py-1 rounded flex items-center gap-1 transition-opacity cursor-pointer"
-                        title="Download Label Ini (PNG 300 DPI Hitam Pekat)"
-                      >
-                        <ImageIcon className="w-3 h-3" />
-                        PNG 300 DPI
-                      </button>
+                    {/* Die-cut Thermal Sticker + Non-overlapping Action Bar */}
+                    <div className="flex flex-col items-center">
+                      <div className="rounded-[5px] shadow-xs overflow-hidden bg-white">
+                        <ThermalLabel70x50
+                          item={entry.item}
+                          settings={settings}
+                          copyNumber={entry.copyNumber}
+                          totalCopies={entry.totalCopies}
+                        />
+                      </div>
+                      <div className="w-full flex items-center justify-between px-1 pt-1">
+                        <span className="text-[10px] font-mono font-semibold text-sky-900">
+                          Keping #{idx + 1} ({entry.item.stockCode || entry.item.partNumber})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadLabelAs300DpiPng(
+                              entry.item,
+                              settings,
+                              entry.copyNumber,
+                              entry.totalCopies,
+                              activeTrxCode
+                            )
+                          }
+                          className="bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-medium px-2 py-0.5 rounded inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          title="Download Label Ini (PNG 300 DPI Hitam Pekat)"
+                        >
+                          <ImageIcon className="w-3 h-3" />
+                          PNG 300 DPI
+                        </button>
+                      </div>
                     </div>
 
                     {/* Physical Gap Pitch Visualizer between labels on the roll */}

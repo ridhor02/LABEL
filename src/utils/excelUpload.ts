@@ -82,6 +82,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
 
 function findColumnValue(row: Record<string, unknown>, candidates: string[]): string {
   const keys = Object.keys(row);
+  // 1. Exact normalized match
   for (const candidate of candidates) {
     const target = candidate.toLowerCase().replace(/[^a-z0-9]/g, '');
     const matchedKey = keys.find(
@@ -90,7 +91,24 @@ function findColumnValue(row: Record<string, unknown>, candidates: string[]): st
     if (
       matchedKey !== undefined &&
       row[matchedKey] !== undefined &&
-      row[matchedKey] !== null
+      row[matchedKey] !== null &&
+      String(row[matchedKey]).trim() !== ''
+    ) {
+      return String(row[matchedKey]).trim();
+    }
+  }
+  // 2. Substring normalized match for flexible Excel headers
+  for (const candidate of candidates) {
+    const target = candidate.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (target.length < 3) continue;
+    const matchedKey = keys.find((k) =>
+      k.toLowerCase().replace(/[^a-z0-9]/g, '').includes(target)
+    );
+    if (
+      matchedKey !== undefined &&
+      row[matchedKey] !== undefined &&
+      row[matchedKey] !== null &&
+      String(row[matchedKey]).trim() !== ''
     ) {
       return String(row[matchedKey]).trim();
     }
@@ -98,101 +116,223 @@ function findColumnValue(row: Record<string, unknown>, candidates: string[]): st
   return '';
 }
 
+const IDB_NAME = 'AGM_LABEL_PRO_DB_V1';
+const IDB_STORE = 'master_parts_store';
+const IDB_KEY = 'all_master_parts';
+
+function openPartsIndexedDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = window.indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function savePersistedMasterParts<T>(parts: T[]): Promise<void> {
+  try {
+    localStorage.setItem('AGM_LOCAL_PARTS_CACHE', JSON.stringify(parts));
+  } catch {
+    // If parts exceed 5MB localStorage quota, IndexedDB below handles unlimited storage
+  }
+  try {
+    const db = await openPartsIndexedDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(parts, IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IDB errors
+  }
+}
+
+export async function loadPersistedMasterParts<T>(): Promise<T[] | null> {
+  try {
+    const db = await openPartsIndexedDB();
+    const result = await new Promise<T[] | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+      req.onsuccess = () => resolve((req.result as T[]) || null);
+      req.onerror = () => reject(req.error);
+    });
+    if (Array.isArray(result) && result.length > 0) {
+      return result;
+    }
+  } catch {
+    // Fallback to localStorage
+  }
+  try {
+    const raw = localStorage.getItem('AGM_LOCAL_PARTS_CACHE');
+    if (raw) {
+      const parsed = JSON.parse(raw) as T[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
+
 /**
  * Parses an uploaded Excel (.xlsx, .xls) or CSV (.csv) file into validated Master Part inputs.
+ * Supports thousands of rows across all sheets without any row count cap.
  */
 export async function parseMasterPartFile(file: File): Promise<PartInput[]> {
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) return [];
-
-  const worksheet = workbook.Sheets[firstSheetName];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
-    defval: '',
-  });
+  if (!workbook.SheetNames || workbook.SheetNames.length === 0) return [];
 
   const parsedParts: PartInput[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const stockCode = findColumnValue(row, [
-      'stockCode',
-      'Stock Code',
-      'Stock_Code',
-      'Kode Stok',
-      'Kode Stock',
-      'Material Code',
-      'SC',
-    ]);
-    const partNumber = findColumnValue(row, [
-      'partNumber',
-      'Kode Part',
-      'Part No',
-      'Part Number',
-      'Part_Number',
-      'SKU',
-      'Kode Barang',
-      'No Part',
-      'Kode',
-    ]);
-    const partName = findColumnValue(row, [
-      'partName',
-      'Nama Barang',
-      'Nama Part',
-      'Deskripsi',
-      'Description',
-      'Part_Name',
-      'Nama',
-    ]);
 
-    if (!stockCode && !partNumber && !partName) continue;
+  for (const sheetName of workbook.SheetNames) {
+    const worksheet = workbook.Sheets[sheetName];
+    if (!worksheet) continue;
 
-    const unit = findColumnValue(row, ['unit', 'Satuan', 'UOM']) || 'PCS';
-    const packStr = findColumnValue(row, [
-      'standardPack',
-      'Standar Pack',
-      'Qty Pack',
-      'Qty',
-      'Isi',
-      'Std Pack',
-    ]);
-    const rackLocation =
-      findColumnValue(row, [
-        'rackLocation',
-        'Lokasi Rak',
-        'Rak',
-        'Rack',
-        'Lokasi',
-        'Bin',
-      ]) || 'RAK-A01-01';
-    const warehouse =
-      findColumnValue(row, [
-        'warehouse',
-        'Warehouse',
-        'Gudang',
-        'WH',
-        'Kode Gudang',
-        'Lokasi Gudang',
-        'supplier',
-        'Supplier',
-      ]) || 'LBR1';
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+      defval: '',
+    });
+    if (rows.length === 0) continue;
 
-    const effectiveStockCode =
-      stockCode || partNumber || `SC-${String(i + 1).padStart(4, '0')}`;
-    const effectivePartNumber = partNumber || effectiveStockCode;
+    // Detect if the sheet tab name itself is one of the 3 warehouses (LBR1, SPT1, IDMG)
+    const sheetUpper = sheetName.trim().toUpperCase();
+    const sheetWarehouseHint =
+      sheetUpper.includes('SPT1')
+        ? 'SPT1'
+        : sheetUpper.includes('IDMG')
+        ? 'IDMG'
+        : sheetUpper.includes('LBR1')
+        ? 'LBR1'
+        : 'LBR1';
 
-    parsedParts.push(
-      sanitizePartInput({
-        stockCode: effectiveStockCode,
-        partNumber: effectivePartNumber,
-        partName: partName || 'Barang Impor',
-        category: 'PT Antang Gunung Meratus',
-        unit,
-        standardPack: Number(packStr) || 10,
-        rackLocation,
-        warehouse,
-      })
-    );
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      let stockCode = findColumnValue(row, [
+        'stockCode',
+        'Stock Code',
+        'Stock_Code',
+        'Kode Stok',
+        'Kode Stock',
+        'Material Code',
+        'Material',
+        'Kode Material',
+        'Item Code',
+        'Stock No',
+        'No Stock',
+        'MATNR',
+        'SC',
+      ]);
+      let partNumber = findColumnValue(row, [
+        'partNumber',
+        'Kode Part',
+        'Part No',
+        'Part Number',
+        'Part_Number',
+        'PartNo',
+        'Mnemonic',
+        'SKU',
+        'Kode Barang',
+        'No Part',
+        'PN',
+        'Kode',
+      ]);
+      let partName = findColumnValue(row, [
+        'partName',
+        'Nama Barang',
+        'Nama Part',
+        'Nama Material',
+        'Material Description',
+        'Item Description',
+        'Short Text',
+        'Deskripsi',
+        'Description',
+        'Part_Name',
+        'Uraian',
+        'Nama',
+      ]);
+
+      // Positional fallback if custom headers were used in the Excel file
+      if (!stockCode && !partNumber && !partName) {
+        const nonEmptyValues = Object.values(row)
+          .map((v) => (v !== null && v !== undefined ? String(v).trim() : ''))
+          .filter(Boolean);
+        if (nonEmptyValues.length >= 2) {
+          stockCode = nonEmptyValues[0];
+          partName = nonEmptyValues[1];
+          partNumber = nonEmptyValues[2] || nonEmptyValues[0];
+        }
+      }
+
+      if (!stockCode && !partNumber && !partName) continue;
+
+      const unit =
+        findColumnValue(row, ['unit', 'Satuan', 'UOM', 'Base Unit', 'BUn']) ||
+        'PCS';
+      const packStr = findColumnValue(row, [
+        'standardPack',
+        'Standar Pack',
+        'Qty Pack',
+        'Qty',
+        'Isi',
+        'Std Pack',
+        'Stock',
+        'SOH',
+      ]);
+      const rackLocation =
+        findColumnValue(row, [
+          'rackLocation',
+          'Lokasi Rak',
+          'Posisi Rak',
+          'Storage Bin',
+          'Bin Location',
+          'Rak',
+          'Rack',
+          'Lokasi',
+          'Bin',
+        ]) || 'RAK-A01-01';
+      const warehouse =
+        findColumnValue(row, [
+          'warehouse',
+          'Warehouse',
+          'Gudang',
+          'WH',
+          'Kode Gudang',
+          'Lokasi Gudang',
+          'SLoc',
+          'Storage Location',
+          'Plant',
+          'Site',
+          'supplier',
+          'Supplier',
+        ]) || sheetWarehouseHint;
+
+      const effectiveStockCode =
+        stockCode || partNumber || `SC-${String(parsedParts.length + 1).padStart(4, '0')}`;
+      const effectivePartNumber = partNumber || effectiveStockCode;
+
+      parsedParts.push(
+        sanitizePartInput({
+          stockCode: effectiveStockCode,
+          partNumber: effectivePartNumber,
+          partName: partName || effectivePartNumber,
+          category: 'PT Antang Gunung Meratus',
+          unit,
+          standardPack: Number(packStr) || 1,
+          rackLocation,
+          warehouse,
+        })
+      );
+    }
   }
 
   return parsedParts;

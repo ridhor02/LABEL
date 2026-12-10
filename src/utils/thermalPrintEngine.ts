@@ -472,9 +472,12 @@ export async function downloadLabelAs300DpiPng(
   y += row4H;
 
   // 5. Bottom Barcode & QR Code Zone (Combined StockCode + Warehouse without spaces)
-  const bottomTop = y + 10;
-  const bottomAvailH = frameTop + frameH - bottomTop - 8;
-  const qrSize = Math.min(124, Math.max(88, bottomAvailH - 4));
+  const bottomTop = y + 8;
+  const bottomAvailH = frameTop + frameH - bottomTop - 6;
+  const qrSize =
+    settings.codeMode === 'QR_ONLY'
+      ? Math.min(182, Math.max(120, bottomAvailH - 4))
+      : Math.min(144, Math.max(96, bottomAvailH - 4));
 
   if (
     settings.codeMode === 'BARCODE_AND_QR' ||
@@ -522,17 +525,19 @@ export async function downloadLabelAs300DpiPng(
         errorCorrectionLevel: 'M',
       });
       const matrixSize = qr.modules.size;
-      const qrQuiet = 2;
+      const qrQuiet = 1;
       const totalQrModules = matrixSize + qrQuiet * 2;
-      const qrModulePx = Math.max(3, Math.floor(qrSize / totalQrModules));
+      const qrModulePx = Math.max(4, Math.floor(qrSize / totalQrModules));
       const actualQrSize = qrModulePx * totalQrModules;
       const qrX =
         settings.codeMode === 'QR_ONLY'
           ? padX
           : frameLeft + frameW - 14 - actualQrSize;
+      const qrY =
+        bottomTop + Math.max(0, Math.floor((bottomAvailH - actualQrSize) / 2));
 
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(qrX, bottomTop, actualQrSize, actualQrSize);
+      ctx.fillRect(qrX, qrY, actualQrSize, actualQrSize);
 
       ctx.fillStyle = '#000000';
       for (let r = 0; r < matrixSize; r++) {
@@ -540,12 +545,42 @@ export async function downloadLabelAs300DpiPng(
           if (qr.modules.data[r * matrixSize + c]) {
             ctx.fillRect(
               qrX + (qrQuiet + c) * qrModulePx,
-              bottomTop + (qrQuiet + r) * qrModulePx,
+              qrY + (qrQuiet + r) * qrModulePx,
               qrModulePx,
               qrModulePx
             );
           }
         }
+      }
+
+      if (settings.codeMode === 'QR_ONLY') {
+        const textX = qrX + actualQrSize + 24;
+        const textBaseY = qrY + Math.floor(actualQrSize / 2);
+        ctx.fillStyle = '#000000';
+        ctx.font = '900 31px "JetBrains Mono", monospace';
+        drawThermalText(
+          ctx,
+          combinedBarcode,
+          textX,
+          textBaseY - 22,
+          mainTextStroke
+        );
+
+        ctx.font = '800 21px "JetBrains Mono", monospace';
+        drawThermalText(
+          ctx,
+          `SC: ${item.stockCode || item.partNumber} · WH: ${item.warehouse}`,
+          textX,
+          textBaseY + 10,
+          subTextStroke
+        );
+        drawThermalText(
+          ctx,
+          `RAK: ${item.rackLocation}`,
+          textX,
+          textBaseY + 38,
+          subTextStroke
+        );
       }
     } catch {
       // Ignore QR error
