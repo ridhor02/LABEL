@@ -151,22 +151,11 @@ export function AppContent() {
   const [logoutNotice, setLogoutNotice] = useState<string | null>(null);
   const [remainingIdleSeconds, setRemainingIdleSeconds] = useState<number>(300);
   const lastActivityRef = React.useRef<number>(Date.now());
-
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      const authed = localStorage.getItem('AGM_IS_AUTHENTICATED_V1') === 'true';
-      if (!authed) return false;
-      const lastTs = Number(localStorage.getItem('AGM_LAST_ACTIVITY_TS') || 0);
-      if (lastTs > 0 && Date.now() - lastTs >= 5 * 60 * 1000) {
-        localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
-        localStorage.removeItem('AGM_LAST_ACTIVITY_TS');
-        return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  const currentDeviceTokenRef = React.useRef<string>(
+    typeof window !== 'undefined'
+      ? sessionStorage.getItem('AGM_DEVICE_SESSION_TOKEN') || ''
+      : ''
+  );
 
   const [activeSession, setActiveSession] = useState<ActiveStaffSession>(() => {
     try {
@@ -188,6 +177,40 @@ export function AppContent() {
       warehouseAssigned: 'LBR1',
       authMode: 'STAFF_PIN',
     };
+  });
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    try {
+      const authed = localStorage.getItem('AGM_IS_AUTHENTICATED_V1') === 'true';
+      if (!authed) return false;
+      const deviceToken = sessionStorage.getItem('AGM_DEVICE_SESSION_TOKEN') || '';
+      if (!deviceToken) return false;
+
+      const lastTs = Number(localStorage.getItem('AGM_LAST_ACTIVITY_TS') || 0);
+      if (lastTs > 0 && Date.now() - lastTs >= 5 * 60 * 1000) {
+        localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
+        localStorage.removeItem('AGM_LAST_ACTIVITY_TS');
+        sessionStorage.removeItem('AGM_DEVICE_SESSION_TOKEN');
+        return false;
+      }
+
+      const rawSession = localStorage.getItem('AGM_ACTIVE_STAFF_SESSION');
+      if (rawSession) {
+        const parsedSession = JSON.parse(rawSession) as ActiveStaffSession;
+        const uname = (parsedSession.username || '').toLowerCase();
+        const rawTokens = localStorage.getItem('AGM_ACCOUNT_ACTIVE_TOKENS');
+        if (rawTokens && uname) {
+          const tokenMap = JSON.parse(rawTokens) as Record<string, string>;
+          if (tokenMap[uname] && tokenMap[uname] !== deviceToken) {
+            sessionStorage.removeItem('AGM_DEVICE_SESSION_TOKEN');
+            return false;
+          }
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   const [storemanPermissions, setStoremanPermissions] =
@@ -920,7 +943,14 @@ export function AppContent() {
               pinCode: String(d.pinCode || '1234'),
               warehouseAssigned: normalizeWarehouseCode(String(d.warehouseAssigned || 'LBR1')),
               active: Boolean(d.active ?? true),
-              mustResetPassword: Boolean(resetMap[uname.toLowerCase()]),
+              mustResetPassword:
+                typeof d.mustResetPassword === 'boolean'
+                  ? d.mustResetPassword
+                  : Boolean(resetMap[uname.toLowerCase()]),
+              activeSessionToken:
+                typeof d.activeSessionToken === 'string' && d.activeSessionToken
+                  ? d.activeSessionToken
+                  : undefined,
               ownerId: String(d.ownerId || ''),
               createdAt: d.createdAt,
               updatedAt: d.updatedAt,
@@ -952,24 +982,159 @@ export function AppContent() {
     };
   }, [authReady, user?.uid]);
 
-  const handleSwitchSession = (session: ActiveStaffSession) => {
+  // Ensure browser tab favicon & title are always set
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = 'Label Pro — 70x50mm Thermal Label & Master Part System';
+    const existingIcons = document.querySelectorAll("link[rel*='icon']");
+    if (existingIcons.length === 0) {
+      const link = document.createElement('link');
+      link.rel = 'icon';
+      link.type = 'image/svg+xml';
+      link.href = '/favicon.svg';
+      document.head.appendChild(link);
+    } else {
+      existingIcons.forEach((el) => {
+        const linkEl = el as HTMLLinkElement;
+        if (!linkEl.href || !linkEl.href.includes('favicon.svg')) {
+          linkEl.type = 'image/svg+xml';
+          linkEl.href = '/favicon.svg';
+        }
+      });
+    }
+  }, []);
+
+  const parseSessionTokenTimestamp = (token?: string): number => {
+    if (!token || !token.startsWith('sess_')) return 0;
+    const parts = token.split('_');
+    const ts = Number(parts[1] || 0);
+    return Number.isFinite(ts) ? ts : 0;
+  };
+
+  const syncAccountSessionTokenToCloud = async (
+    username: string,
+    newToken: string
+  ) => {
+    if (!user) return;
+    const unameLower = username.toLowerCase();
+    const targetAcc =
+      staffAccounts.find((a) => a.username.toLowerCase() === unameLower) ||
+      DEFAULT_STAFF_ACCOUNTS.find(
+        (a) => a.username.toLowerCase() === unameLower
+      );
+    if (!targetAcc) return;
+
+    const safeUid = user.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 28);
+    const safeUname = unameLower.replace(/[^a-z0-9]/g, '').slice(0, 24) || 'user';
+    const docId =
+      targetAcc.id && !targetAcc.id.startsWith('default-')
+        ? targetAcc.id
+        : `staff_def_${safeUname}_${safeUid}`;
+
+    const path = `staff_accounts/${docId}`;
+    try {
+      await setDoc(
+        doc(db, 'staff_accounts', docId),
+        {
+          username: targetAcc.username.slice(0, 50),
+          fullName: targetAcc.fullName.slice(0, 80),
+          role: targetAcc.role,
+          pinCode: targetAcc.pinCode.slice(0, 20),
+          warehouseAssigned: normalizeWarehouseCode(targetAcc.warehouseAssigned),
+          active: Boolean(targetAcc.active ?? true),
+          mustResetPassword: Boolean(targetAcc.mustResetPassword ?? false),
+          activeSessionToken: newToken.slice(0, 120),
+          ownerId: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
+  };
+
+  const handleSwitchSession = (
+    session: ActiveStaffSession,
+    preserveCurrentToken?: boolean
+  ) => {
     const now = Date.now();
+    const newToken =
+      preserveCurrentToken && currentDeviceTokenRef.current
+        ? currentDeviceTokenRef.current
+        : `sess_${now}_${Math.random().toString(36).slice(2, 10)}`;
+
+    currentDeviceTokenRef.current = newToken;
     lastActivityRef.current = now;
     setRemainingIdleSeconds(300);
     setLogoutNotice(null);
     setQueue([]);
-    setActiveSession(session);
+
+    const sessionWithToken: ActiveStaffSession = {
+      ...session,
+      sessionToken: newToken,
+    };
+
+    setActiveSession(sessionWithToken);
     setIsAuthenticated(true);
+
+    const unameLower = session.username.toLowerCase();
+
+    setStaffAccounts((prev) => {
+      const next = prev.map((acc) =>
+        acc.username.toLowerCase() === unameLower
+          ? { ...acc, activeSessionToken: newToken }
+          : acc
+      );
+      try {
+        localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+
     try {
-      localStorage.setItem('AGM_ACTIVE_STAFF_SESSION', JSON.stringify(session));
+      sessionStorage.setItem('AGM_DEVICE_SESSION_TOKEN', newToken);
+      localStorage.setItem(
+        'AGM_ACTIVE_STAFF_SESSION',
+        JSON.stringify(sessionWithToken)
+      );
       localStorage.setItem('AGM_IS_AUTHENTICATED_V1', 'true');
       localStorage.setItem('AGM_LAST_ACTIVITY_TS', String(now));
+
+      const rawTokens = localStorage.getItem('AGM_ACCOUNT_ACTIVE_TOKENS');
+      const tokenMap: Record<string, string> = rawTokens
+        ? (JSON.parse(rawTokens) as Record<string, string>)
+        : {};
+      tokenMap[unameLower] = newToken;
+      localStorage.setItem(
+        'AGM_ACCOUNT_ACTIVE_TOKENS',
+        JSON.stringify(tokenMap)
+      );
     } catch {
       // Ignore
     }
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('agm_single_device_session');
+        bc.postMessage({
+          type: 'SESSION_CLAIMED',
+          username: unameLower,
+          sessionToken: newToken,
+        });
+        bc.close();
+      }
+    } catch {
+      // Ignore
+    }
+
+    void syncAccountSessionTokenToCloud(session.username, newToken);
   };
 
   const handleLogoutSession = (reason?: string) => {
+    currentDeviceTokenRef.current = '';
     setIsAuthenticated(false);
     setLoginModalOpen(false);
     setQueue([]);
@@ -979,12 +1144,89 @@ export function AppContent() {
         : 'Anda telah berhasil keluar (Logout) dari sesi aplikasi.'
     );
     try {
+      sessionStorage.removeItem('AGM_DEVICE_SESSION_TOKEN');
       localStorage.removeItem('AGM_IS_AUTHENTICATED_V1');
       localStorage.removeItem('AGM_LAST_ACTIVITY_TS');
     } catch {
       // Ignore
     }
   };
+
+  // Single-Device Session Enforcement: Auto-Logout if the same account logs in on another device or tab
+  useEffect(() => {
+    if (!isAuthenticated || isStandalonePrintTab) return;
+    const activeUsername = activeSession.username.toLowerCase();
+    const myToken = currentDeviceTokenRef.current;
+    if (!myToken) return;
+    const myTokenTs = parseSessionTokenTimestamp(myToken);
+
+    const checkAndKickIfReplaced = (incomingToken?: string) => {
+      if (!incomingToken || incomingToken === myToken) return;
+      const incomingTs = parseSessionTokenTimestamp(incomingToken);
+      if (incomingTs >= myTokenTs) {
+        handleLogoutSession(
+          `Akun "${activeSession.username}" baru saja login di perangkat atau tab lain. Sesi pada perangkat ini otomatis keluar (Auto Logout).`
+        );
+      }
+    };
+
+    // 1. Check against Firestore / staffAccounts state updates
+    const matchingAccount = staffAccounts.find(
+      (a) => a.username.toLowerCase() === activeUsername
+    );
+    if (matchingAccount?.activeSessionToken) {
+      checkAndKickIfReplaced(matchingAccount.activeSessionToken);
+    }
+
+    // 2. Listen for cross-tab localStorage changes
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'AGM_ACCOUNT_ACTIVE_TOKENS' && e.newValue) {
+        try {
+          const map = JSON.parse(e.newValue) as Record<string, string>;
+          checkAndKickIfReplaced(map[activeUsername]);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+
+    // 3. Listen for BroadcastChannel instant session claims
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('agm_single_device_session');
+        bc.onmessage = (event) => {
+          const data = event.data as {
+            type?: string;
+            username?: string;
+            sessionToken?: string;
+          };
+          if (
+            data &&
+            data.type === 'SESSION_CLAIMED' &&
+            data.username?.toLowerCase() === activeUsername
+          ) {
+            checkAndKickIfReplaced(data.sessionToken);
+          }
+        };
+      }
+    } catch {
+      // Ignore
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorageChange);
+      if (bc) {
+        bc.close();
+      }
+    };
+  }, [
+    isAuthenticated,
+    isStandalonePrintTab,
+    activeSession.username,
+    staffAccounts,
+  ]);
 
   // 5-Minute Inactivity Auto-Logout Watcher
   useEffect(() => {
@@ -1167,13 +1409,16 @@ export function AppContent() {
       staffAccounts.find((a) => a.id === id)?.username.toLowerCase() ===
         activeSession.username.toLowerCase()
     ) {
-      handleSwitchSession({
-        username: input.username,
-        fullName: input.fullName,
-        role: input.role,
-        warehouseAssigned: input.warehouseAssigned,
-        authMode: activeSession.authMode,
-      });
+      handleSwitchSession(
+        {
+          username: input.username,
+          fullName: input.fullName,
+          role: input.role,
+          warehouseAssigned: input.warehouseAssigned,
+          authMode: activeSession.authMode,
+        },
+        true
+      );
     }
 
     if (!user || id.startsWith('default-')) return;
@@ -1465,16 +1710,21 @@ export function AppContent() {
 
       {/* Responsive Top Bar (hidden during print) */}
       <header className="no-print bg-white border-b border-slate-200 px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-y-3 gap-x-6">
-        {/* Zone 1: Brand wordmark */}
+        {/* Zone 1: Brand wordmark with Web Logo */}
         <a
           href="#print-station"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('PRINT_STATION');
           }}
-          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
-          Label Pro
+          <img
+            src="/favicon.svg"
+            alt="Label Pro Logo"
+            className="w-7 h-7 rounded-lg shadow-xs shrink-0"
+          />
+          <span>Label Pro</span>
         </a>
 
         {/* Zone 2: Navigation links (wraps cleanly on smaller screens so nothing is hidden) */}

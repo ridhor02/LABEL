@@ -165,6 +165,8 @@ service cloud.firestore {
         'pinCode',
         'warehouseAssigned',
         'active',
+        'mustResetPassword',
+        'activeSessionToken',
         'ownerId',
         'createdAt',
         'updatedAt'
@@ -175,6 +177,8 @@ service cloud.firestore {
       data.pinCode is string && data.pinCode.size() >= 4 && data.pinCode.size() <= 20 &&
       data.warehouseAssigned is string && data.warehouseAssigned.size() >= 1 && data.warehouseAssigned.size() <= 60 &&
       data.active is bool &&
+      (!('mustResetPassword' in data) || data.mustResetPassword is bool) &&
+      (!('activeSessionToken' in data) || (data.activeSessionToken is string && data.activeSessionToken.size() >= 1 && data.activeSessionToken.size() <= 120)) &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
       data.ownerId == request.auth.uid &&
       data.createdAt is timestamp &&
@@ -281,6 +285,8 @@ service cloud.firestore {
             'pinCode',
             'warehouseAssigned',
             'active',
+            'mustResetPassword',
+            'activeSessionToken',
             'updatedAt'
           ])
         );

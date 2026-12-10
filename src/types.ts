@@ -275,6 +275,7 @@ export interface StaffAccountRecord {
   warehouseAssigned: string;
   active: boolean;
   mustResetPassword?: boolean;
+  activeSessionToken?: string;
   ownerId: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -296,6 +297,7 @@ export interface ActiveStaffSession {
   role: UserRole;
   warehouseAssigned: string;
   authMode: 'GOOGLE' | 'STAFF_PIN';
+  sessionToken?: string;
 }
 
 export const DEFAULT_STAFF_ACCOUNTS: StaffAccountRecord[] = [

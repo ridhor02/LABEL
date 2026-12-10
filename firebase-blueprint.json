@@ -261,6 +261,16 @@
           "type": "boolean",
           "description": "Status aktif akun petugas."
         },
+        "mustResetPassword": {
+          "type": "boolean",
+          "description": "Status wajib reset password saat pertama kali login."
+        },
+        "activeSessionToken": {
+          "type": "string",
+          "description": "Token sesi perangkat aktif untuk memastikan 1 akun hanya login di 1 perangkat.",
+          "minLength": 1,
+          "maxLength": 120
+        },
         "ownerId": {
           "type": "string",
           "description": "UID pemilik konfigurasi.",

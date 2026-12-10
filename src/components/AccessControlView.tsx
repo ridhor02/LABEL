@@ -1498,11 +1498,15 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
     <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center p-4">
       <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-7 shadow-xl space-y-6">
         <div className="text-center space-y-1.5">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-slate-900 text-white mb-1">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-slate-900 text-white mb-1 overflow-hidden shadow-sm">
             {pendingResetAccount || manualResetMode ? (
               <RotateCcw className="w-6 h-6 text-amber-400" />
             ) : (
-              <Lock className="w-6 h-6" />
+              <img
+                src="/favicon.svg"
+                alt="Label Pro Web Logo"
+                className="w-12 h-12 object-cover"
+              />
             )}
           </div>
           <div className="text-xs font-mono font-bold uppercase tracking-wider text-blue-600">
@@ -1528,7 +1532,7 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
               </>
             ) : (
               <>
-                Masukkan <strong>Username</strong> dan <strong>Password</strong> Anda untuk mengakses sistem cetak label thermal 70×50mm.
+                Masukkan <strong>Username</strong> dan <strong>Password</strong> Anda untuk mengakses sistem cetak label thermal 70×50mm. Setiap akun hanya dapat aktif di 1 perangkat (login di perangkat baru otomatis me-logout sesi sebelumnya).
               </>
             )}
           </p>
