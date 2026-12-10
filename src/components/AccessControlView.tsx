@@ -991,62 +991,6 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
           </button>
         </form>
 
-        {/* Default Account Information Box for easy testing */}
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
-          <div className="font-bold text-slate-800 flex items-center justify-between">
-            <span>Informasi Akun Default:</span>
-            <span className="text-[11px] font-normal text-slate-500">
-              Klik untuk isi form
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setUsernameInput('admin');
-                setPasswordInput('admin123');
-                setErrorMsg(null);
-              }}
-              className="p-2.5 bg-white border border-slate-200 hover:border-blue-500 rounded-lg text-left transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-slate-900">admin</span>
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-slate-900 text-white rounded">
-                  ADMIN
-                </span>
-              </div>
-              <div className="text-[11px] font-mono text-slate-500 mt-1">
-                Pass: <strong>admin123</strong>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setUsernameInput('storeman');
-                setPasswordInput('storeman123');
-                setErrorMsg(null);
-              }}
-              className="p-2.5 bg-white border border-slate-200 hover:border-blue-500 rounded-lg text-left transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-mono font-bold text-slate-900">
-                  storeman
-                </span>
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-amber-100 text-amber-900 rounded">
-                  STOREMAN
-                </span>
-              </div>
-              <div className="text-[11px] font-mono text-slate-500 mt-1">
-                Pass: <strong>storeman123</strong>
-              </div>
-            </button>
-          </div>
-          <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/80">
-            * Penambahan akun login baru hanya dapat dilakukan oleh <strong>ADMIN</strong> pada menu <strong>Login & Hak Akses</strong>.
-          </div>
-        </div>
-
         <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-xs">
           <span className="text-slate-500">Sinkronisasi Database Cloud:</span>
           <button
@@ -1190,37 +1134,6 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
                 ) : (
                   <Eye className="w-4 h-4" />
                 )}
-              </button>
-            </div>
-          </div>
-
-          {/* Quick fill helper for default accounts */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1.5">
-            <div className="text-[11px] font-semibold text-slate-600">
-              Akun Default (Klik untuk isi Username & Password):
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUsernameInput('admin');
-                  setPasswordInput('admin123');
-                  setErrorMsg(null);
-                }}
-                className="px-2.5 py-1 bg-white border border-slate-300 hover:border-blue-500 rounded text-[11px] font-mono cursor-pointer"
-              >
-                <strong>admin</strong> / admin123 (ADMIN)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUsernameInput('storeman');
-                  setPasswordInput('storeman123');
-                  setErrorMsg(null);
-                }}
-                className="px-2.5 py-1 bg-white border border-slate-300 hover:border-blue-500 rounded text-[11px] font-mono cursor-pointer"
-              >
-                <strong>storeman</strong> / storeman123 (STOREMAN)
               </button>
             </div>
           </div>
