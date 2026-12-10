@@ -1,0 +1,724 @@
+import React, { useRef, useState } from 'react';
+import {
+  CheckSquare,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  Plus,
+  Printer,
+  Search,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  BLUEPRINT_CONSTRAINTS,
+  buildCombinedBarcode,
+  PartInput,
+  PartRecord,
+  PartUnit,
+  sanitizePartInput,
+} from '../types';
+import {
+  DEMO_MASTER_PARTS,
+  downloadMasterPartTemplate,
+  parseMasterPartFile,
+} from '../utils/excelUpload';
+
+interface MasterPartViewProps {
+  parts: PartRecord[];
+  loading: boolean;
+  onCreatePart: (input: PartInput) => Promise<void>;
+  onUpdatePart: (id: string, input: PartInput) => Promise<void>;
+  onDeletePart: (id: string) => Promise<void>;
+  onBulkCreateParts: (inputs: PartInput[]) => Promise<void>;
+  onAddPartsToPrintQueue: (selectedParts: PartRecord[]) => void;
+}
+
+const UNITS: PartUnit[] = ['PCS', 'BOX', 'SET', 'KG', 'ROLL', 'PACK', 'LTR', 'MTR'];
+
+const EMPTY_FORM: PartInput = {
+  stockCode: '',
+  partNumber: '',
+  partName: '',
+  category: 'PT Antang Gunung Meratus',
+  unit: 'PCS',
+  standardPack: 25,
+  rackLocation: 'RAK-A01-01',
+  warehouse: 'WH-AGM01',
+};
+
+export const MasterPartView: React.FC<MasterPartViewProps> = ({
+  parts,
+  loading,
+  onCreatePart,
+  onUpdatePart,
+  onDeletePart,
+  onBulkCreateParts,
+  onAddPartsToPrintQueue,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingPart, setEditingPart] = useState<PartRecord | null>(null);
+  const [formData, setFormData] = useState<PartInput>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Extract distinct warehouses for quick filtering
+  const distinctWarehouses = Array.from(
+    new Set(parts.map((p) => p.warehouse || 'WH-AGM01'))
+  );
+
+  const filteredParts = parts.filter((part) => {
+    const matchesWh =
+      warehouseFilter === 'ALL' ||
+      (part.warehouse || '').toLowerCase() === warehouseFilter.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (part.stockCode || '').toLowerCase().includes(q) ||
+      part.partNumber.toLowerCase().includes(q) ||
+      part.partName.toLowerCase().includes(q) ||
+      part.rackLocation.toLowerCase().includes(q) ||
+      (part.warehouse || '').toLowerCase().includes(q);
+    return matchesWh && matchesSearch;
+  });
+
+  const toggleSelectId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size === filteredParts.length && filteredParts.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filteredParts.map((p) => p.id)));
+    }
+  };
+
+  const handleSendSelectedToQueue = () => {
+    const selected = parts.filter((p) => selectedIds.has(p.id));
+    if (selected.length === 0) return;
+    onAddPartsToPrintQueue(selected);
+    setSelectedIds(new Set());
+  };
+
+  const openCreateModal = () => {
+    setEditingPart(null);
+    setFormData(EMPTY_FORM);
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (part: PartRecord) => {
+    setEditingPart(part);
+    setFormData({
+      stockCode: part.stockCode || part.partNumber,
+      partNumber: part.partNumber,
+      partName: part.partName,
+      category: 'PT Antang Gunung Meratus',
+      unit: part.unit,
+      standardPack: part.standardPack,
+      rackLocation: part.rackLocation,
+      warehouse: part.warehouse || part.supplier || 'WH-AGM01',
+    });
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!formData.stockCode.trim()) {
+      setFormError('Stock Code wajib diisi.');
+      return;
+    }
+    const effectivePartNumber =
+      formData.partNumber.trim() || formData.stockCode.trim();
+    if (!BLUEPRINT_CONSTRAINTS.PART.PART_NUMBER_REGEX.test(effectivePartNumber)) {
+      setFormError(
+        'Part Number hanya boleh berisi huruf, angka, spasi, titik, garis miring, atau tanda hubung.'
+      );
+      return;
+    }
+    if (!formData.partName.trim()) {
+      setFormError('Nama Barang wajib diisi.');
+      return;
+    }
+
+    const sanitized = sanitizePartInput({
+      ...formData,
+      partNumber: effectivePartNumber,
+      category: 'PT Antang Gunung Meratus',
+    });
+
+    setIsSubmitting(true);
+    try {
+      if (editingPart) {
+        await onUpdatePart(editingPart.id, sanitized);
+      } else {
+        await onCreatePart(sanitized);
+      }
+      setIsModalOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Gagal menyimpan data part.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadStatus('Memproses file Excel/CSV...');
+    try {
+      const parsed = await parseMasterPartFile(file);
+      if (parsed.length === 0) {
+        setUploadStatus(
+          'Tidak ditemukan baris data part yang valid di dalam file.'
+        );
+      } else {
+        const capped = parsed.slice(0, 25);
+        await onBulkCreateParts(capped);
+        setUploadStatus(
+          `Berhasil mengimpor ${capped.length} item Master Part PT Antang Gunung Meratus.`
+        );
+      }
+    } catch (err) {
+      setUploadStatus(
+        `Gagal membaca file: ${
+          err instanceof Error ? err.message : 'Format tidak didukung'
+        }`
+      );
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleLoadDemoParts = async () => {
+    setUploadStatus(
+      'Memuat 6 contoh data Master Part PT Antang Gunung Meratus...'
+    );
+    try {
+      await onBulkCreateParts(DEMO_MASTER_PARTS);
+      setUploadStatus(
+        'Berhasil menambahkan 6 contoh data Master Part PT Antang Gunung Meratus.'
+      );
+    } catch (err) {
+      setUploadStatus(
+        `Gagal memuat contoh data: ${
+          err instanceof Error ? err.message : 'Kesalahan'
+        }`
+      );
+    }
+  };
+
+  const previewCombinedBarcode = buildCombinedBarcode(
+    formData.stockCode || formData.partNumber,
+    formData.warehouse
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Top Action & Upload Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Database Master Part — PT Antang Gunung Meratus
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Kelola Stock Code, Part Number, Nama Barang, Lokasi Rak, dan Warehouse. Barcode dibuat otomatis dari gabungan <strong>StockCode + Warehouse (Tanpa Spasi)</strong>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={downloadMasterPartTemplate}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            Format Excel AGM
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-700" />
+            Upload Excel / CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            Tambah Part Baru
+          </button>
+        </div>
+      </div>
+
+      {/* Upload Feedback Notice */}
+      {uploadStatus && (
+        <div className="bg-slate-900 text-white px-4 py-3 rounded-lg flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{uploadStatus}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadStatus(null)}
+            className="text-slate-400 hover:text-white ml-4"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Search, Warehouse Filter & Multi-Item Selection Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari Stock Code, Part No, Nama Barang, Rak, atau Warehouse..."
+              className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-slate-900 transition-colors"
+            />
+          </div>
+
+          {/* Interactive Warehouse Filter Buttons */}
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setWarehouseFilter('ALL')}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                warehouseFilter === 'ALL'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Semua Warehouse ({parts.length})
+            </button>
+            {distinctWarehouses.map((wh) => (
+              <button
+                key={wh}
+                type="button"
+                onClick={() => setWarehouseFilter(wh)}
+                className={`px-2.5 py-1.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  warehouseFilter === wh
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {wh}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Multi-select batch action button */}
+        {selectedIds.size > 0 && (
+          <button
+            type="button"
+            onClick={handleSendSelectedToQueue}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-4 h-4" />
+            Cetak {selectedIds.size} Part Terpilih ke Label 70x50mm
+          </button>
+        )}
+      </div>
+
+      {/* Master Part Data Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {loading ? (
+          <div className="p-8 space-y-3">
+            {[1, 2, 3, 4].map((n) => (
+              <div
+                key={n}
+                className="h-10 bg-slate-100 rounded-lg animate-pulse"
+              />
+            ))}
+          </div>
+        ) : filteredParts.length === 0 ? (
+          <div className="p-12 text-center">
+            <h3 className="text-base font-semibold text-slate-900">
+              Belum Ada Data Master Part
+            </h3>
+            <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-5">
+              Tambahkan data part secara manual, upload dari file Excel/CSV Anda, atau muat 6 contoh part standar PT Antang Gunung Meratus untuk langsung mencoba cetak label 70x50mm.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleLoadDemoParts}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors"
+              >
+                <Sparkles className="w-4 h-4" />
+                Muat 6 Contoh Data Part AGM
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                Upload File Excel / CSV
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500">
+                  <th className="py-3 px-4 w-10">
+                    <button
+                      type="button"
+                      onClick={toggleSelectAll}
+                      className="text-slate-500 hover:text-slate-900 flex items-center"
+                      title="Pilih Semua"
+                    >
+                      {selectedIds.size === filteredParts.length &&
+                      filteredParts.length > 0 ? (
+                        <CheckSquare className="w-4 h-4 text-blue-600" />
+                      ) : (
+                        <Square className="w-4 h-4" />
+                      )}
+                    </button>
+                  </th>
+                  <th className="py-3 px-4">Stock Code & Part Number</th>
+                  <th className="py-3 px-4">Nama Barang / Deskripsi</th>
+                  <th className="py-3 px-4">Lokasi Rak</th>
+                  <th className="py-3 px-4">Warehouse · Barcode</th>
+                  <th className="py-3 px-4 text-right">Standar Pack</th>
+                  <th className="py-3 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-xs">
+                {filteredParts.map((part) => {
+                  const isSelected = selectedIds.has(part.id);
+                  const wh = part.warehouse || part.supplier || 'WH-AGM01';
+                  const sc = part.stockCode || part.partNumber;
+                  const bc = buildCombinedBarcode(sc, wh);
+
+                  return (
+                    <tr
+                      key={part.id}
+                      className={`hover:bg-slate-50/90 transition-colors ${
+                        isSelected ? 'bg-blue-50/40' : ''
+                      }`}
+                    >
+                      <td className="py-3 px-4">
+                        <button
+                          type="button"
+                          onClick={() => toggleSelectId(part.id)}
+                          className="text-slate-400 hover:text-slate-900 flex items-center"
+                        >
+                          {isSelected ? (
+                            <CheckSquare className="w-4 h-4 text-blue-600" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-mono font-bold text-slate-900 tabular-nums">
+                          SC: {sc}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          PN: {part.partNumber}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 max-w-md">
+                        <div className="font-medium text-slate-900 line-clamp-2 break-words">
+                          {part.partName}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="font-mono font-bold text-slate-900">
+                          {part.rackLocation}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-mono font-semibold text-slate-800">
+                          {wh}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          BC: {bc}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        {part.standardPack.toLocaleString('id-ID')} {part.unit}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onAddPartsToPrintQueue([part])}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                            title="Masukkan ke Antrean Cetak Label 70x50mm"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            + Cetak
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(part)}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors"
+                            title="Edit Part"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeletePart(part.id)}
+                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                            title="Hapus Part"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Create / Edit Master Part Modal */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4 mb-4">
+              <h2 className="text-base font-bold text-slate-900">
+                {editingPart
+                  ? 'Edit Data Master Part AGM'
+                  : 'Tambah Master Part Baru AGM'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {formError && (
+              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">
+                {formError}
+              </div>
+            )}
+
+            <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Stock Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_CONSTRAINTS.PART.STOCK_CODE_MAX}
+                    value={formData.stockCode}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        stockCode: e.target.value,
+                        partNumber: formData.partNumber || e.target.value,
+                      })
+                    }
+                    placeholder="Misal: SC-1002458"
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Part Number (PN) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_CONSTRAINTS.PART.PART_NUMBER_MAX}
+                    value={formData.partNumber}
+                    onChange={(e) =>
+                      setFormData({ ...formData, partNumber: e.target.value })
+                    }
+                    placeholder="Misal: BRG-SKF-6204-2Z"
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nama Barang / Deskripsi Lengkap (Mendukung Nama Panjang) *
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  maxLength={BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX}
+                  value={formData.partName}
+                  onChange={(e) =>
+                    setFormData({ ...formData, partName: e.target.value })
+                  }
+                  placeholder="Misal: Deep Groove Ball Bearing SKF 6204-2Z/C3 High Temp Heavy Duty Conveyor Idler"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900 resize-none"
+                />
+                <div className="text-[11px] text-slate-500 mt-0.5 text-right tabular-nums">
+                  {formData.partName.length} / {BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX} karakter
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Lokasi Rak / Bin *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_CONSTRAINTS.PART.RACK_MAX}
+                    value={formData.rackLocation}
+                    onChange={(e) =>
+                      setFormData({ ...formData, rackLocation: e.target.value })
+                    }
+                    placeholder="Misal: RAK-A01-02"
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Warehouse (Gudang) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={BLUEPRINT_CONSTRAINTS.PART.WAREHOUSE_MAX}
+                    value={formData.warehouse}
+                    onChange={(e) =>
+                      setFormData({ ...formData, warehouse: e.target.value })
+                    }
+                    placeholder="Misal: WH-AGM01"
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Standar Isi / Pack *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={BLUEPRINT_CONSTRAINTS.PART.STANDARD_PACK_MAX}
+                    value={formData.standardPack}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        standardPack: Math.max(1, Number(e.target.value) || 1),
+                      })
+                    }
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900 tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Satuan (UOM)
+                  </label>
+                  <select
+                    value={formData.unit}
+                    onChange={(e) =>
+                      setFormData({ ...formData, unit: e.target.value })
+                    }
+                    className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+                  >
+                    {UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Automatic Combined Barcode Preview */}
+              <div className="bg-slate-100 border border-slate-200 rounded-lg p-3 flex items-center justify-between">
+                <span className="text-slate-600">
+                  Nilai Barcode Otomatis (StockCode + Warehouse tanpa spasi):
+                </span>
+                <span className="font-mono font-bold text-slate-900">
+                  {previewCombinedBarcode}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-50"
+                >
+                  {isSubmitting
+                    ? 'Menyimpan...'
+                    : editingPart
+                    ? 'Simpan Perubahan'
+                    : 'Simpan Master Part'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

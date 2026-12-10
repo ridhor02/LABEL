@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: Part (/parts/{partId})
+    function isValidPart(data) {
+      return data.keys().hasAll([
+        'partNumber',
+        'partName',
+        'category',
+        'unit',
+        'standardPack',
+        'rackLocation',
+        'supplier',
+        'barcodeValue',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'partNumber',
+        'partName',
+        'category',
+        'unit',
+        'standardPack',
+        'rackLocation',
+        'supplier',
+        'barcodeValue',
+        'ownerId',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.partNumber is string && data.partNumber.size() >= 1 && data.partNumber.size() <= 60 && data.partNumber.matches('^[A-Za-z0-9_.\\-/ ]+$') &&
+      data.partName is string && data.partName.size() >= 1 && data.partName.size() <= 120 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+      data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+      data.standardPack is int && data.standardPack >= 1 && data.standardPack <= 1000000 &&
+      data.rackLocation is string && data.rackLocation.size() >= 1 && data.rackLocation.size() <= 40 &&
+      data.supplier is string && data.supplier.size() >= 1 && data.supplier.size() <= 80 &&
+      data.barcodeValue is string && data.barcodeValue.size() >= 1 && data.barcodeValue.size() <= 80 &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.ownerId == request.auth.uid &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: LabelTransaction (/label_transactions/{transactionId})
+    function isValidLabelTransaction(data) {
+      return data.keys().hasAll([
+        'transactionCode',
+        'transactionType',
+        'operatorName',
+        'referenceNo',
+        'totalItems',
+        'totalLabelsPrinted',
+        'labelWidthMm',
+        'labelHeightMm',
+        'gapMm',
+        'primaryPartNumber',
+        'primaryPartName',
+        'lotNumber',
+        'qtyPerLabel',
+        'unit',
+        'rackLocation',
+        'itemsSummary',
+        'partNumbers',
+        'ownerId',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'transactionCode',
+        'transactionType',
+        'operatorName',
+        'referenceNo',
+        'totalItems',
+        'totalLabelsPrinted',
+        'labelWidthMm',
+        'labelHeightMm',
+        'gapMm',
+        'primaryPartNumber',
+        'primaryPartName',
+        'lotNumber',
+        'qtyPerLabel',
+        'unit',
+        'rackLocation',
+        'itemsSummary',
+        'partNumbers',
+        'ownerId',
+        'createdAt'
+      ]) &&
+      data.transactionCode is string && data.transactionCode.size() >= 1 && data.transactionCode.size() <= 50 &&
+      data.transactionType is string && (
+        data.transactionType == 'INCOMING' ||
+        data.transactionType == 'PRODUCTION' ||
+        data.transactionType == 'REPACK' ||
+        data.transactionType == 'SHIPPING'
+      ) &&
+      data.operatorName is string && data.operatorName.size() >= 1 && data.operatorName.size() <= 60 &&
+      data.referenceNo is string && data.referenceNo.size() >= 1 && data.referenceNo.size() <= 60 &&
+      data.totalItems is int && data.totalItems >= 1 && data.totalItems <= 500 &&
+      data.totalLabelsPrinted is int && data.totalLabelsPrinted >= 1 && data.totalLabelsPrinted <= 10000 &&
+      data.labelWidthMm is int && data.labelWidthMm >= 20 && data.labelWidthMm <= 150 &&
+      data.labelHeightMm is int && data.labelHeightMm >= 20 && data.labelHeightMm <= 150 &&
+      data.gapMm is int && data.gapMm >= 0 && data.gapMm <= 20 &&
+      data.primaryPartNumber is string && data.primaryPartNumber.size() >= 1 && data.primaryPartNumber.size() <= 60 &&
+      data.primaryPartName is string && data.primaryPartName.size() >= 1 && data.primaryPartName.size() <= 120 &&
+      data.lotNumber is string && data.lotNumber.size() >= 1 && data.lotNumber.size() <= 60 &&
+      data.qtyPerLabel is int && data.qtyPerLabel >= 1 && data.qtyPerLabel <= 1000000 &&
+      data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+      data.rackLocation is string && data.rackLocation.size() >= 1 && data.rackLocation.size() <= 40 &&
+      data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500 &&
+      data.partNumbers is list && data.partNumbers.size() >= 1 && data.partNumbers.size() <= 10 &&
+      data.partNumbers[0] is string && data.partNumbers[0].size() >= 1 && data.partNumbers[0].size() <= 60 &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.ownerId == request.auth.uid &&
+      data.createdAt is timestamp;
+    }
+
+    // Collection: Master Parts
+    match /parts/{partId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(partId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'partNumber',
+            'partName',
+            'category',
+            'unit',
+            'standardPack',
+            'rackLocation',
+            'supplier',
+            'barcodeValue',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(partId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: Label Transactions (Immutable Audit Log)
+    match /label_transactions/{transactionId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && isValidLabelTransaction(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

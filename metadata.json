@@ -1,0 +1,6 @@
+{
+  "name": "ThermalLabel Pro 70x50",
+  "description": "Aplikasi manajemen Master Part, Transaksi Label, Impor CSV/Excel, dan Cetak Label Thermal 70x50mm dengan Gap Presisi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

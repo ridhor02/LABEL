@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "Part": {
+      "title": "Part",
+      "description": "Master data komponen atau barang PT Antang Gunung Meratus untuk pencetakan label thermal 70x50mm.",
+      "type": "object",
+      "properties": {
+        "stockCode": {
+          "type": "string",
+          "description": "Stock Code barang untuk gabungan barcode.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "partNumber": {
+          "type": "string",
+          "description": "Kode unik Part / Part Number barang.",
+          "minLength": 1,
+          "maxLength": 60,
+          "pattern": "^[A-Za-z0-9_.\\-/ ]+$"
+        },
+        "partName": {
+          "type": "string",
+          "description": "Nama lengkap atau deskripsi barang (mendukung nama panjang).",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Kategori atau unit bisnis (default PT Antang Gunung Meratus).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "unit": {
+          "type": "string",
+          "description": "Satuan ukur barang (PCS, BOX, SET, KG, ROLL, PACK).",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "standardPack": {
+          "type": "integer",
+          "description": "Jumlah standar isi per kemasan/label."
+        },
+        "rackLocation": {
+          "type": "string",
+          "description": "Kode lokasi rak penyimpanan gudang.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "supplier": {
+          "type": "string",
+          "description": "Kode atau nama Warehouse penyimpanan.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "warehouse": {
+          "type": "string",
+          "description": "Kode Warehouse untuk gabungan barcode bersama Stock Code tanpa spasi.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "barcodeValue": {
+          "type": "string",
+          "description": "Nilai string gabungan StockCode dan Warehouse tanpa spasi yang di-encode ke dalam Barcode Code-128 / QR Code.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID pengguna pemilik data.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembuatan dokumen."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pembaruan terakhir dokumen."
+        }
+      },
+      "required": [
+        "partNumber",
+        "partName",
+        "category",
+        "unit",
+        "standardPack",
+        "rackLocation",
+        "supplier",
+        "barcodeValue",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LabelTransaction": {
+      "title": "LabelTransaction",
+      "description": "Riwayat transaksi pencetakan batch label thermal 70x50mm.",
+      "type": "object",
+      "properties": {
+        "transactionCode": {
+          "type": "string",
+          "description": "Nomor kode transaksi cetak label.",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "transactionType": {
+          "type": "string",
+          "description": "Tipe transaksi label.",
+          "enum": ["INCOMING", "PRODUCTION", "REPACK", "SHIPPING"]
+        },
+        "operatorName": {
+          "type": "string",
+          "description": "Nama operator atau petugas gudang yang mencetak label.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "referenceNo": {
+          "type": "string",
+          "description": "Nomor referensi PO, Work Order, atau Surat Jalan.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "totalItems": {
+          "type": "integer",
+          "description": "Jumlah baris item dalam batch pencetakan."
+        },
+        "totalLabelsPrinted": {
+          "type": "integer",
+          "description": "Total keping stiker label thermal yang dicetak."
+        },
+        "labelWidthMm": {
+          "type": "integer",
+          "description": "Lebar label thermal dalam milimeter (default 70)."
+        },
+        "labelHeightMm": {
+          "type": "integer",
+          "description": "Tinggi label thermal dalam milimeter (default 50)."
+        },
+        "gapMm": {
+          "type": "integer",
+          "description": "Jarak gap antar label dalam milimeter (default 3)."
+        },
+        "primaryPartNumber": {
+          "type": "string",
+          "description": "Kode part / stock code utama dalam transaksi.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "primaryPartName": {
+          "type": "string",
+          "description": "Nama part utama dalam transaksi.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "lotNumber": {
+          "type": "string",
+          "description": "Nomor Lot atau Batch.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "qtyPerLabel": {
+          "type": "integer",
+          "description": "Jumlah isi barang per label."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Satuan barang pada label.",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "rackLocation": {
+          "type": "string",
+          "description": "Lokasi rak penyimpanan.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "itemsSummary": {
+          "type": "string",
+          "description": "Ringkasan daftar item dan jumlah copy label yang dicetak.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "partNumbers": {
+          "type": "array",
+          "description": "Daftar kode part yang termasuk dalam transaksi (maksimal 10 item)."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID pengguna yang membuat transaksi.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Waktu pencetakan transaksi."
+        }
+      },
+      "required": [
+        "transactionCode",
+        "transactionType",
+        "operatorName",
+        "referenceNo",
+        "totalItems",
+        "totalLabelsPrinted",
+        "labelWidthMm",
+        "labelHeightMm",
+        "gapMm",
+        "primaryPartNumber",
+        "primaryPartName",
+        "lotNumber",
+        "qtyPerLabel",
+        "unit",
+        "rackLocation",
+        "itemsSummary",
+        "partNumbers",
+        "ownerId",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/parts/{partId}": {
+      "schema": {
+        "$ref": "#/entities/Part"
+      },
+      "description": "Koleksi master data part milik pengguna untuk pencetakan label."
+    },
+    "/label_transactions/{transactionId}": {
+      "schema": {
+        "$ref": "#/entities/LabelTransaction"
+      },
+      "description": "Koleksi riwayat transaksi pencetakan label thermal 70x50mm."
+    }
+  }
+}

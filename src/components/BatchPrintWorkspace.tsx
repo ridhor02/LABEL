@@ -1,0 +1,1331 @@
+import React, { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FileCode2,
+  FileSpreadsheet,
+  Flame,
+  Image as ImageIcon,
+  Layers,
+  Minus,
+  Plus,
+  Printer,
+  Sliders,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  buildCombinedBarcode,
+  LabelQueueItem,
+  PartRecord,
+  ThermalDarknessLevel,
+  ThermalLabelSettings,
+  TransactionType,
+} from '../types';
+import {
+  downloadPrintQueueTemplate,
+  parsePrintQueueFile,
+} from '../utils/excelUpload';
+import {
+  downloadLabelAs300DpiPng,
+  downloadStandalonePrintFile,
+  isRunningInIframe,
+  saveThermalPrintJob,
+  triggerThermalPrint,
+} from '../utils/thermalPrintEngine';
+import { ThermalLabel70x50 } from './ThermalLabel70x50';
+
+interface BatchPrintWorkspaceProps {
+  parts: PartRecord[];
+  queue: LabelQueueItem[];
+  setQueue: React.Dispatch<React.SetStateAction<LabelQueueItem[]>>;
+  settings: ThermalLabelSettings;
+  setSettings: React.Dispatch<React.SetStateAction<ThermalLabelSettings>>;
+  onExecutePrintAndSaveTransaction: (params: {
+    transactionType: TransactionType;
+    operatorName: string;
+    referenceNo: string;
+  }) => Promise<string>;
+}
+
+const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
+  { value: 'INCOMING', label: 'Incoming / Barang Masuk' },
+  { value: 'PRODUCTION', label: 'Production / Hasil Produksi' },
+  { value: 'REPACK', label: 'Repack / Kemas Ulang' },
+  { value: 'SHIPPING', label: 'Shipping / Pengiriman' },
+];
+
+const DARKNESS_OPTIONS: {
+  value: ThermalDarknessLevel;
+  label: string;
+  desc: string;
+}[] = [
+  {
+    value: 'NORMAL',
+    label: 'Standar Bold',
+    desc: 'Hitam murni 100%, garis 1.5px',
+  },
+  {
+    value: 'PEKAT_TEBAL',
+    label: 'Pekat & Tebal (Thermal)',
+    desc: 'Huruf dipertebal +0.32px, garis 2px (Anti-Kusam)',
+  },
+  {
+    value: 'ULTRA_PEKAT',
+    label: 'Ultra-Pekat (Extra Burn)',
+    desc: 'Tebal maksimum +0.55px, garis 2.5px untuk kertas thermal tipis',
+  },
+];
+
+export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
+  parts,
+  queue,
+  setQueue,
+  settings,
+  setSettings,
+  onExecutePrintAndSaveTransaction,
+}) => {
+  const [selectedPartIdToAdd, setSelectedPartIdToAdd] = useState<string>('');
+  const [transactionType, setTransactionType] = useState<TransactionType>('INCOMING');
+  const [operatorName, setOperatorName] = useState<string>('Operator Gudang AGM');
+  const [referenceNo, setReferenceNo] = useState<string>(
+    `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-01`
+  );
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [showSettingsPanel, setShowSettingsPanel] = useState<boolean>(true);
+  const [printModalOpen, setPrintModalOpen] = useState<boolean>(false);
+  const [activeTrxCode, setActiveTrxCode] = useState<string>(
+    `TRX-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-001`
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  const totalUniqueItems = queue.length;
+  const totalStickerCopies = queue.reduce((acc, item) => acc + item.copies, 0);
+
+  const expandedStickers: {
+    item: LabelQueueItem;
+    copyNumber: number;
+    totalCopies: number;
+    globalIndex: number;
+  }[] = [];
+
+  let globalCounter = 1;
+  for (const item of queue) {
+    const safeCopies = Math.min(100, Math.max(1, item.copies));
+    for (let c = 1; c <= safeCopies; c++) {
+      expandedStickers.push({
+        item,
+        copyNumber: c,
+        totalCopies: safeCopies,
+        globalIndex: globalCounter++,
+      });
+    }
+  }
+
+  const handleAddFromMasterPart = (partId: string) => {
+    const found = parts.find((p) => p.id === partId);
+    if (!found) return;
+
+    const sc = found.stockCode || found.partNumber;
+    const wh = found.warehouse || found.supplier || 'WH-AGM01';
+
+    const newItem: LabelQueueItem = {
+      queueId: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      stockCode: sc,
+      partNumber: found.partNumber,
+      partName: found.partName,
+      category: 'PT Antang Gunung Meratus',
+      unit: found.unit,
+      qtyPerLabel: found.standardPack,
+      lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-${String(
+        queue.length + 1
+      ).padStart(2, '0')}`,
+      rackLocation: found.rackLocation,
+      warehouse: wh,
+      barcodeValue: buildCombinedBarcode(sc, wh),
+      prodDate: today,
+      qcStatus: 'PASSED',
+      copies: 2,
+    };
+
+    setQueue((prev) => [...prev, newItem]);
+    setSelectedPartIdToAdd('');
+  };
+
+  const handleAddManualBlankItem = () => {
+    const nextNum = queue.length + 1;
+    const sc = `SC-100${nextNum}`;
+    const wh = 'WH-AGM01';
+    const newItem: LabelQueueItem = {
+      queueId: `q-${Date.now()}-${nextNum}`,
+      stockCode: sc,
+      partNumber: `PRT-2026-00${nextNum}`,
+      partName: 'Komponen Sparepart Baru PT Antang Gunung Meratus',
+      category: 'PT Antang Gunung Meratus',
+      unit: 'PCS',
+      qtyPerLabel: 25,
+      lotNumber: `LOT-${today.replace(/-/g, '').slice(2)}-0${nextNum}`,
+      rackLocation: 'RAK-A01-01',
+      warehouse: wh,
+      barcodeValue: buildCombinedBarcode(sc, wh),
+      prodDate: today,
+      qcStatus: 'PASSED',
+      copies: 2,
+    };
+    setQueue((prev) => [...prev, newItem]);
+  };
+
+  const updateQueueItem = (queueId: string, patch: Partial<LabelQueueItem>) => {
+    setQueue((prev) =>
+      prev.map((item) => {
+        if (item.queueId !== queueId) return item;
+        const updated = { ...item, ...patch };
+        updated.barcodeValue = buildCombinedBarcode(
+          updated.stockCode || updated.partNumber,
+          updated.warehouse
+        );
+        return updated;
+      })
+    );
+  };
+
+  const removeQueueItem = (queueId: string) => {
+    setQueue((prev) => prev.filter((item) => item.queueId !== queueId));
+  };
+
+  const handleUploadQueueFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const uploadedItems = await parsePrintQueueFile(file);
+      if (uploadedItems.length === 0) {
+        setBannerMessage('File Excel/CSV tidak memiliki baris item cetak yang valid.');
+      } else {
+        setQueue((prev) => [...prev, ...uploadedItems]);
+        setBannerMessage(
+          `Berhasil memuat ${uploadedItems.length} baris item dari file "${file.name}" ke antrean cetak 70x50mm.`
+        );
+      }
+    } catch (err) {
+      setBannerMessage(
+        `Gagal membaca file: ${err instanceof Error ? err.message : 'Format tidak valid'}`
+      );
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handlePrintNow = () => {
+    if (queue.length === 0) return;
+
+    // 0. Save current queue & settings synchronously for top-level print window
+    saveThermalPrintJob(queue, settings, activeTrxCode);
+
+    // 1. Trigger native browser print dialog IMMEDIATELY in Landscape mode
+    triggerThermalPrint(settings);
+
+    // 2. Open the output modal and save the transaction in the background
+    setPrintModalOpen(true);
+    setIsPrinting(true);
+    onExecutePrintAndSaveTransaction({
+      transactionType,
+      operatorName: operatorName.trim() || 'Operator Gudang AGM',
+      referenceNo: referenceNo.trim() || 'REF-MANUAL',
+    })
+      .then((trxCode) => {
+        setActiveTrxCode(trxCode);
+        setBannerMessage(
+          `Transaksi ${trxCode} berhasil disimpan (${totalStickerCopies} keping label Landscape ${settings.widthMm}x${settings.heightMm}mm - PT Antang Gunung Meratus).`
+        );
+      })
+      .catch((err) => {
+        setBannerMessage(
+          `Catatan: Cetak tetap berjalan, namun penyimpanan transaksi terkendala (${
+            err instanceof Error ? err.message : 'Kesalahan'
+          }).`
+        );
+      })
+      .finally(() => {
+        setIsPrinting(false);
+      });
+  };
+
+  const handleDownloadAllPngs = async () => {
+    for (let i = 0; i < expandedStickers.length; i++) {
+      const entry = expandedStickers[i];
+      await downloadLabelAs300DpiPng(
+        entry.item,
+        settings,
+        entry.copyNumber,
+        entry.totalCopies,
+        activeTrxCode
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Workspace Header & Primary Print CTA */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Stasiun Cetak Label Thermal PT Antang Gunung Meratus ({settings.widthMm}×{settings.heightMm}mm Landscape)
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Barcode otomatis gabungan <strong>StockCode + Warehouse (Tanpa Spasi)</strong>, posisi Lokasi Rak menonjol, dan mendukung nama barang panjang.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleUploadQueueFile}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={downloadPrintQueueTemplate}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            Format Excel AGM
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-3.5 h-3.5 text-slate-700" />
+            Upload Excel / CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPrintModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+            Unduh PNG / HTML
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSettingsPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              showSettingsPanel
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            Setting Thermal & Landscape
+          </button>
+
+          <button
+            type="button"
+            disabled={queue.length === 0}
+            onClick={handlePrintNow}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            {isPrinting
+              ? 'Menyimpan...'
+              : `Cetak ${totalStickerCopies} Label (Landscape)`}
+          </button>
+        </div>
+      </div>
+
+      {/* Status Banner */}
+      {bannerMessage && (
+        <div className="bg-slate-900 text-white px-4 py-3 rounded-lg flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{bannerMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBannerMessage(null)}
+            className="text-slate-400 hover:text-white ml-4"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Thermal Calibration, Darkness / Burn Density & Gap Configuration Bar */}
+      {showSettingsPanel && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-3 gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Pengaturan Kertas Thermal Landscape 70×50mm, Gap Sensor & Kepekatan Hitam (Anti-Kusam)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Orientasi cetak diset otomatis ke Landscape (Lebar 70mm × Tinggi 50mm) agar langsung pas di dialog printer Anda.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setSettings({
+                  widthMm: 70,
+                  heightMm: 50,
+                  gapMm: 3,
+                  marginSideMm: 1.5,
+                  codeMode: 'BARCODE_AND_QR',
+                  showSupplier: true,
+                  showRackLocation: true,
+                  showQcBadge: true,
+                  showCopyIndex: true,
+                  printGapMode: 'DRIVER_GAP_SENSOR',
+                  thermalDarkness: 'PEKAT_TEBAL',
+                  invertHeaderBlock: true,
+                  printOrientationMode: 'LANDSCAPE_AUTO',
+                })
+              }
+              className="text-xs font-medium text-blue-600 hover:underline whitespace-nowrap shrink-0"
+            >
+              Reset Default Landscape 70×50mm (Gap 3mm)
+            </button>
+          </div>
+
+          {/* 1-Click Thermal Darkness / Density Preset Cards */}
+          <div>
+            <label className="block text-xs font-bold text-slate-800 mb-2">
+              Tingkat Ketebalan & Kepekatan Teks/Garis Kertas Thermal:
+            </label>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              {DARKNESS_OPTIONS.map((opt) => {
+                const active = settings.thermalDarkness === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() =>
+                      setSettings({ ...settings, thermalDarkness: opt.value })
+                    }
+                    className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start gap-3 ${
+                      active
+                        ? 'border-2 border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Flame
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        active ? 'text-amber-400' : 'text-slate-500'
+                      }`}
+                    />
+                    <div>
+                      <div className="font-bold">{opt.label}</div>
+                      <div
+                        className={`text-[11px] mt-0.5 ${
+                          active ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.desc}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 text-xs">
+            <div className="lg:col-span-2">
+              <label className="block font-semibold text-blue-700 mb-1">
+                Orientasi Cetak Default (Landscape)
+              </label>
+              <select
+                value={settings.printOrientationMode}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    printOrientationMode:
+                      e.target.value as ThermalLabelSettings['printOrientationMode'],
+                  })
+                }
+                className="w-full px-3 py-2 font-semibold border-2 border-blue-600 rounded-lg bg-blue-50/40 text-slate-900"
+              >
+                <option value="LANDSCAPE_AUTO">
+                  Default Landscape di Dialog Print (@page landscape)
+                </option>
+                <option value="LANDSCAPE_70X50_LOCKED">
+                  Kunci Ukuran Kertas Custom (70mm × 50mm Landscape)
+                </option>
+                <option value="LANDSCAPE_ROTATE_90">
+                  Putar Label 90° Landscape (Untuk Roll Portrait 50×70mm)
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Lebar Landscape (mm)
+              </label>
+              <input
+                type="number"
+                min={30}
+                max={120}
+                value={settings.widthMm}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    widthMm: Math.max(
+                      30,
+                      Math.min(120, Number(e.target.value) || 70)
+                    ),
+                  })
+                }
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tinggi Landscape (mm)
+              </label>
+              <input
+                type="number"
+                min={25}
+                max={120}
+                value={settings.heightMm}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    heightMm: Math.max(
+                      25,
+                      Math.min(120, Number(e.target.value) || 50)
+                    ),
+                  })
+                }
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Jarak Gap Stiker (mm)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={15}
+                value={settings.gapMm}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    gapMm: Math.max(0, Math.min(15, Number(e.target.value) || 0)),
+                  })
+                }
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tampilan Kode Scan
+              </label>
+              <select
+                value={settings.codeMode}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    codeMode: e.target.value as ThermalLabelSettings['codeMode'],
+                  })
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="BARCODE_AND_QR">Barcode 1D + QR Code 2D</option>
+                <option value="BARCODE_ONLY">Barcode Code-128 Saja</option>
+                <option value="QR_ONLY">QR Code 2D Saja</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-100 text-xs text-slate-700">
+            <div className="flex flex-wrap items-center gap-6">
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-900">
+                <input
+                  type="checkbox"
+                  checked={settings.invertHeaderBlock}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      invertHeaderBlock: e.target.checked,
+                    })
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Blok Header Hitam Kontras (PT Antang Gunung Meratus)</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showRackLocation}
+                  onChange={(e) =>
+                    setSettings({ ...settings, showRackLocation: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Tampilkan Lokasi Rak</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showSupplier}
+                  onChange={(e) =>
+                    setSettings({ ...settings, showSupplier: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Tampilkan Warehouse</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showQcBadge}
+                  onChange={(e) =>
+                    setSettings({ ...settings, showQcBadge: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Tampilkan Status QC</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.showCopyIndex}
+                  onChange={(e) =>
+                    setSettings({ ...settings, showCopyIndex: e.target.checked })
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>Tampilkan Nomor Urut (#1/3)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Two-Column Split: Left (Batch Queue & Metadata) | Right (Live 70x50mm Thermal Roll + Gap Preview) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN (7 cols): Transaction Info & Multi-Item Batch Editor */}
+        <div className="xl:col-span-7 space-y-5">
+          {/* Transaction Header Form */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <h2 className="text-sm font-bold text-slate-900 mb-3">
+              1. Informasi Transaksi Label (Tercatat di Riwayat Transaksi)
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Jenis Transaksi
+                </label>
+                <select
+                  value={transactionType}
+                  onChange={(e) =>
+                    setTransactionType(e.target.value as TransactionType)
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
+                >
+                  {TRANSACTION_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  No. Referensi (PO / WO / SJ)
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={referenceNo}
+                  onChange={(e) => setReferenceNo(e.target.value)}
+                  placeholder="Misal: PO-2026-0891"
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nama Operator / Petugas Gudang
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={operatorName}
+                  onChange={(e) => setOperatorName(e.target.value)}
+                  placeholder="Misal: Budi S. (WH-AGM)"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Item Print Queue Card */}
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  2. Daftar Item yang Akan Dicetak ({totalUniqueItems} Item · {totalStickerCopies} Keping Label)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Isi Stock Code, Part No, Nama Barang (panjang otomatis menyesuaikan), Lokasi Rak, dan Warehouse.
+                </p>
+              </div>
+
+              {queue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setQueue([])}
+                  className="text-xs font-medium text-red-600 hover:text-red-700 whitespace-nowrap shrink-0"
+                >
+                  Kosongkan Antrean
+                </button>
+              )}
+            </div>
+
+            {/* Quick Add Toolbar */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 my-4">
+              <select
+                value={selectedPartIdToAdd}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSelectedPartIdToAdd(val);
+                  if (val) handleAddFromMasterPart(val);
+                }}
+                className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-slate-900"
+              >
+                <option value="">
+                  + Pilih & Tambah Item dari Master Part ({parts.length} part tersedia)...
+                </option>
+                {parts.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.stockCode || p.partNumber} ({p.partNumber}) — {p.partName} [{p.warehouse || 'WH-AGM01'} · {p.rackLocation}]
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleAddManualBlankItem}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-200 rounded-lg hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Baris Manual
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Upload Excel
+              </button>
+            </div>
+
+            {/* Queue Items List */}
+            {queue.length === 0 ? (
+              <div className="border border-dashed border-slate-300 rounded-xl p-8 text-center">
+                <Layers className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Antrean Cetak Masih Kosong
+                </h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-4">
+                  Pilih part dari dropdown di atas, upload file Excel/CSV daftar barang, atau tambahkan baris item manual untuk mulai mencetak label 70x50mm.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleAddManualBlankItem}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Tambah Item Cetak Pertama
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload Excel / CSV
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {queue.map((item, idx) => {
+                  const combinedBc = buildCombinedBarcode(
+                    item.stockCode || item.partNumber,
+                    item.warehouse
+                  );
+
+                  return (
+                    <div
+                      key={item.queueId}
+                      className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 hover:bg-white transition-colors space-y-3"
+                    >
+                      {/* Row 1: Index + Stock Code + Part Number + Copy Stepper */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200/80">
+                        <div className="flex flex-wrap items-center gap-2 text-xs flex-1">
+                          <span className="font-mono font-bold text-slate-500 tabular-nums">
+                            #{idx + 1}.
+                          </span>
+                          <div>
+                            <span className="text-[10px] font-semibold text-slate-500 block">
+                              STOCK CODE
+                            </span>
+                            <input
+                              type="text"
+                              value={item.stockCode}
+                              onChange={(e) =>
+                                updateQueueItem(item.queueId, {
+                                  stockCode: e.target.value,
+                                })
+                              }
+                              placeholder="Stock Code"
+                              className="font-mono font-bold text-slate-900 bg-white px-2.5 py-1 border border-slate-300 rounded-md w-36 focus:outline-none focus:border-slate-900"
+                            />
+                          </div>
+
+                          <div>
+                            <span className="text-[10px] font-semibold text-slate-500 block">
+                              PART NUMBER (PN)
+                            </span>
+                            <input
+                              type="text"
+                              value={item.partNumber}
+                              onChange={(e) =>
+                                updateQueueItem(item.queueId, {
+                                  partNumber: e.target.value,
+                                })
+                              }
+                              placeholder="Part Number"
+                              className="font-mono font-semibold text-slate-800 bg-white px-2.5 py-1 border border-slate-300 rounded-md w-40 focus:outline-none focus:border-slate-900"
+                            />
+                          </div>
+
+                          <div className="flex-1 min-w-[140px]">
+                            <span className="text-[10px] font-semibold text-slate-500 block">
+                              BARCODE OTOMATIS (STOCKCODE+WAREHOUSE)
+                            </span>
+                            <div className="font-mono font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-md truncate">
+                              {combinedBc}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Copy Count Stepper & Remove */}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            Jml Label:
+                          </span>
+                          <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateQueueItem(item.queueId, {
+                                  copies: Math.max(1, item.copies - 1),
+                                })
+                              }
+                              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                              title="Kurangi Jumlah Copy"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={item.copies}
+                              onChange={(e) =>
+                                updateQueueItem(item.queueId, {
+                                  copies: Math.max(
+                                    1,
+                                    Math.min(100, Number(e.target.value) || 1)
+                                  ),
+                                })
+                              }
+                              className="w-11 text-center font-mono text-xs font-bold text-slate-900 focus:outline-none tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateQueueItem(item.queueId, {
+                                  copies: Math.min(100, item.copies + 1),
+                                })
+                              }
+                              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                              title="Tambah Jumlah Copy"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removeQueueItem(item.queueId)}
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
+                            title="Hapus Item dari Antrean"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Row 2: Full-width Nama Barang Input (for long descriptions) */}
+                      <div className="text-[11px]">
+                        <label className="block font-semibold text-slate-600 mb-0.5">
+                          Nama Barang / Deskripsi (Otomatis 2 baris & ukuran huruf menyesuaikan jika nama panjang)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={160}
+                          value={item.partName}
+                          onChange={(e) =>
+                            updateQueueItem(item.queueId, {
+                              partName: e.target.value,
+                            })
+                          }
+                          placeholder="Masukkan nama atau deskripsi lengkap barang..."
+                          className="w-full px-2.5 py-1.5 font-medium text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:border-slate-900"
+                        />
+                      </div>
+
+                      {/* Row 3: Warehouse, Lokasi Rak, Qty/Isi, Satuan, No. Lot, Tanggal */}
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-[11px]">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-0.5">
+                            Warehouse *
+                          </label>
+                          <input
+                            type="text"
+                            value={item.warehouse}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                warehouse: e.target.value,
+                              })
+                            }
+                            placeholder="WH-AGM01"
+                            className="w-full px-2 py-1 font-mono font-bold bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-0.5">
+                            Lokasi Rak / Bin *
+                          </label>
+                          <input
+                            type="text"
+                            value={item.rackLocation}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                rackLocation: e.target.value,
+                              })
+                            }
+                            placeholder="RAK-A01-02"
+                            className="w-full px-2 py-1 font-mono font-bold bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-500 mb-0.5">
+                            Qty / Isi Label
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={item.qtyPerLabel}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                qtyPerLabel: Math.max(
+                                  1,
+                                  Number(e.target.value) || 1
+                                ),
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-500 mb-0.5">
+                            Satuan
+                          </label>
+                          <input
+                            type="text"
+                            value={item.unit}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                unit: e.target.value.toUpperCase(),
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-500 mb-0.5">
+                            No. Lot / Batch
+                          </label>
+                          <input
+                            type="text"
+                            value={item.lotNumber}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                lotNumber: e.target.value,
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-slate-500 mb-0.5">
+                            Tanggal
+                          </label>
+                          <input
+                            type="date"
+                            value={item.prodDate}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                prodDate: e.target.value,
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono bg-white border border-slate-300 rounded-md tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN (5 cols): Live Thermal Roll 70x50mm + Gap Visual Simulator */}
+        <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between border-b border-slate-200 pb-3 mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Pratinjau Roll Thermal {settings.widthMm}×{settings.heightMm}mm + Gap {settings.gapMm}mm
+              </h2>
+              <p className="text-xs text-slate-500">
+                PT Antang Gunung Meratus · Mode <strong className="text-slate-900">{settings.thermalDarkness}</strong>
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <a
+                href="/?agm_print=1"
+                target="_blank"
+                rel="noopener"
+                onMouseDown={() =>
+                  saveThermalPrintJob(queue, settings, activeTrxCode)
+                }
+                onClick={(e) => {
+                  if (expandedStickers.length === 0) {
+                    e.preventDefault();
+                    return;
+                  }
+                  saveThermalPrintJob(queue, settings, activeTrxCode);
+                  if (!isRunningInIframe()) {
+                    e.preventDefault();
+                    triggerThermalPrint(settings);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  expandedStickers.length === 0 ? 'opacity-40 pointer-events-none' : ''
+                }`}
+                title="Langsung buka dialog printer Windows"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Tes Cetak Pekat
+              </a>
+            </div>
+          </div>
+
+          {/* Quick Darkness Selector above Preview */}
+          <div className="flex items-center justify-between gap-1 p-1 bg-slate-100 rounded-lg mb-3 text-[11px]">
+            {(
+              ['NORMAL', 'PEKAT_TEBAL', 'ULTRA_PEKAT'] as ThermalDarknessLevel[]
+            ).map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() =>
+                  setSettings({ ...settings, thermalDarkness: lvl })
+                }
+                className={`flex-1 py-1.5 px-2 font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  settings.thermalDarkness === lvl
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lvl === 'NORMAL'
+                  ? 'Standar'
+                  : lvl === 'PEKAT_TEBAL'
+                  ? 'Pekat & Tebal'
+                  : 'Ultra-Pekat'}
+              </button>
+            ))}
+          </div>
+
+          {/* Dimension Specification Legend */}
+          <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 mb-4 tabular-nums">
+            <span>LANDSCAPE: {settings.widthMm}×{settings.heightMm} mm</span>
+            <span>·</span>
+            <span>GAP: {settings.gapMm} mm</span>
+            <span>·</span>
+            <span>BC: SC+WH</span>
+          </div>
+
+          {expandedStickers.length === 0 ? (
+            <div className="py-16 text-center text-xs text-slate-400">
+              Tambahkan item di sebelah kiri untuk melihat pratinjau roll thermal 70x50mm.
+            </div>
+          ) : (
+            <div className="max-h-[640px] overflow-y-auto pr-1 flex flex-col items-center">
+              {/* Thermal Roll Backing Paper Liner Container */}
+              <div
+                style={{
+                  paddingLeft: `${settings.marginSideMm * 2.2}mm`,
+                  paddingRight: `${settings.marginSideMm * 2.2}mm`,
+                  paddingTop: `${Math.max(2, settings.gapMm)}mm`,
+                  paddingBottom: `${Math.max(2, settings.gapMm)}mm`,
+                }}
+                className="bg-sky-100/90 border-x-2 border-sky-300 shadow-inner flex flex-col items-center"
+              >
+                {/* Top Roll Feed Direction Header */}
+                <div className="w-full text-center font-mono text-[9px] text-sky-800 pb-1.5 border-b border-dashed border-sky-300 mb-2">
+                  ▲ ARAH KELUAR KERTAS PRINTER THERMAL ({settings.widthMm}mm) ▲
+                </div>
+
+                {expandedStickers.slice(0, 20).map((entry, idx) => (
+                  <React.Fragment
+                    key={`${entry.item.queueId}-${entry.copyNumber}`}
+                  >
+                    {/* Die-cut Thermal Sticker */}
+                    <div className="relative rounded-[5px] shadow-xs overflow-hidden bg-white group">
+                      <ThermalLabel70x50
+                        item={entry.item}
+                        settings={settings}
+                        copyNumber={entry.copyNumber}
+                        totalCopies={entry.totalCopies}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadLabelAs300DpiPng(
+                            entry.item,
+                            settings,
+                            entry.copyNumber,
+                            entry.totalCopies,
+                            activeTrxCode
+                          )
+                        }
+                        className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 bg-slate-900/90 text-white text-[10px] font-medium px-2 py-1 rounded flex items-center gap-1 transition-opacity cursor-pointer"
+                        title="Download Label Ini (PNG 300 DPI Hitam Pekat)"
+                      >
+                        <ImageIcon className="w-3 h-3" />
+                        PNG 300 DPI
+                      </button>
+                    </div>
+
+                    {/* Physical Gap Pitch Visualizer between labels on the roll */}
+                    {idx < Math.min(expandedStickers.length, 20) - 1 && (
+                      <div
+                        style={{
+                          height: `${Math.max(14, settings.gapMm * 4.5)}px`,
+                        }}
+                        className="w-full flex items-center justify-between px-1 my-0.5 relative"
+                      >
+                        <div className="w-2 h-1.5 bg-sky-300/80 rounded-r-xs" />
+                        <div className="flex-1 border-t border-dashed border-sky-400 mx-1 flex items-center justify-center">
+                          <span className="bg-sky-100 px-1.5 text-[9px] font-mono font-semibold text-sky-700 -mt-2 tabular-nums">
+                            GAP {settings.gapMm} mm
+                          </span>
+                        </div>
+                        <div className="w-2 h-1.5 bg-sky-300/80 rounded-l-xs" />
+                      </div>
+                    )}
+                  </React.Fragment>
+                ))}
+
+                {expandedStickers.length > 20 && (
+                  <div className="mt-3 text-[11px] font-mono text-sky-900 bg-white/80 px-3 py-1.5 rounded-md">
+                    + {expandedStickers.length - 20} keping label lainnya siap dicetak...
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* READY-TO-PRINT MODAL */}
+      {printModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Panel Output Cetak Printer Thermal — PT Antang Gunung Meratus ({settings.widthMm}×{settings.heightMm}mm Landscape)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Total {totalStickerCopies} keping label hitam pekat siap dicetak. Pilih metode cetak sesuai perangkat printer Anda:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* 3 Guaranteed Output Methods */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <a
+                href="/?agm_print=1"
+                target="_blank"
+                rel="noopener"
+                onMouseDown={() =>
+                  saveThermalPrintJob(queue, settings, activeTrxCode)
+                }
+                onClick={(e) => {
+                  saveThermalPrintJob(queue, settings, activeTrxCode);
+                  if (!isRunningInIframe()) {
+                    e.preventDefault();
+                    triggerThermalPrint(settings);
+                  }
+                }}
+                className="flex flex-col items-start justify-between p-4 border-2 border-blue-600 bg-blue-50/60 hover:bg-blue-100/70 rounded-xl text-left transition-colors cursor-pointer"
+              >
+                <div>
+                  <Printer className="w-5 h-5 text-blue-600 mb-2" />
+                  <div className="font-bold text-slate-900">
+                    1. Cetak Langsung (Dialog Printer)
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Buka jendela cetak sistem Landscape untuk printer thermal USB/LAN (Zebra, Xprinter, TSC, Blueprint).
+                  </p>
+                </div>
+                <span className="mt-3 inline-block font-semibold text-blue-700 underline">
+                  Buka Dialog Print Sekarang →
+                </span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() =>
+                  downloadStandalonePrintFile(settings, activeTrxCode)
+                }
+                className="flex flex-col items-start justify-between p-4 border border-slate-200 bg-slate-50 hover:bg-slate-100 rounded-xl text-left transition-colors cursor-pointer"
+              >
+                <div>
+                  <FileCode2 className="w-5 h-5 text-slate-800 mb-2" />
+                  <div className="font-bold text-slate-900">
+                    2. File Siap-Cetak 70×50mm (.HTML)
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Jika dialog cetak diblokir oleh preview browser, unduh & buka file ini untuk langsung otomatis Ctrl+P.
+                  </p>
+                </div>
+                <span className="mt-3 inline-block font-semibold text-slate-900 underline">
+                  Unduh Dokumen Cetak →
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadAllPngs}
+                className="flex flex-col items-start justify-between p-4 border border-slate-200 bg-slate-50 hover:bg-slate-100 rounded-xl text-left transition-colors cursor-pointer"
+              >
+                <div>
+                  <ImageIcon className="w-5 h-5 text-emerald-700 mb-2" />
+                  <div className="font-bold text-slate-900">
+                    3. Gambar Label 300 DPI (.PNG)
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Resolusi tajam 827×591 px hitam pekat untuk aplikasi printer thermal Bluetooth / HP / RawBT.
+                  </p>
+                </div>
+                <span className="mt-3 inline-block font-semibold text-emerald-700 underline">
+                  Unduh Semua PNG ({totalStickerCopies}) →
+                </span>
+              </button>
+            </div>
+
+            {/* Live Preview of Pages inside Modal */}
+            <div className="flex-1 overflow-y-auto bg-slate-100 border border-slate-200 rounded-xl p-4 flex flex-col items-center gap-3">
+              <div className="text-[11px] font-mono text-slate-600">
+                Pratinjau Keping Label ({totalStickerCopies} Halaman Landscape @ {settings.widthMm}×{settings.heightMm}mm):
+              </div>
+              {expandedStickers.map((entry) => (
+                <div
+                  key={`modal-preview-${entry.item.queueId}-${entry.copyNumber}`}
+                  className="bg-white shadow-sm rounded-[4px] overflow-hidden"
+                >
+                  <ThermalLabel70x50
+                    item={entry.item}
+                    settings={settings}
+                    copyNumber={entry.copyNumber}
+                    totalCopies={entry.totalCopies}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setPrintModalOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
+              >
+                Tutup Panel
+              </button>
+              <a
+                href="/?agm_print=1"
+                target="_blank"
+                rel="noopener"
+                onMouseDown={() =>
+                  saveThermalPrintJob(queue, settings, activeTrxCode)
+                }
+                onClick={(e) => {
+                  saveThermalPrintJob(queue, settings, activeTrxCode);
+                  if (!isRunningInIframe()) {
+                    e.preventDefault();
+                    triggerThermalPrint(settings);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                Cetak ke Printer Sekarang
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

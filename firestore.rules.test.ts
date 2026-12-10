@@ -1,0 +1,206 @@
+/**
+ * Firestore Security Rules Test Specification (Dirty Dozen Verification)
+ * Validates that all 12 adversarial payloads in security_spec.md return PERMISSION_DENIED.
+ */
+
+export interface DirtyDozenTestCase {
+  id: number;
+  name: string;
+  collection: 'parts' | 'label_transactions';
+  operation: 'create' | 'update' | 'get' | 'list';
+  docId: string;
+  auth: { uid: string; email_verified: boolean } | null;
+  payload?: Record<string, unknown>;
+  expectedResult: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_TESTS: DirtyDozenTestCase[] = [
+  {
+    id: 1,
+    name: 'Identity Spoofing on Part Create',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_001',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumber: 'PRT-001',
+      partName: 'Bearing 6204',
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'other_user_999',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Unverified Email Spoof',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_002',
+    auth: { uid: 'user_123', email_verified: false },
+    payload: {
+      partNumber: 'PRT-001',
+      partName: 'Bearing 6204',
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'user_123',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Shadow Field Injection on Part Create',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_003',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumber: 'PRT-001',
+      partName: 'Bearing 6204',
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'user_123',
+      isVerifiedAdmin: true,
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Oversized String DoW Attack',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_004',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumber: 'PRT-001',
+      partName: 'X'.repeat(500),
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'user_123',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Invalid Part Number Pattern',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_005',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumber: '<script>evil()</script>',
+      partName: 'Bearing 6204',
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'user_123',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Client Timestamp Forgery',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'part_006',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumber: 'PRT-001',
+      partName: 'Bearing 6204',
+      category: 'Mechanical',
+      unit: 'PCS',
+      standardPack: 50,
+      rackLocation: 'A-01',
+      supplier: 'PT Teknika',
+      barcodeValue: 'PRT-001',
+      ownerId: 'user_123',
+      createdAt: '2020-01-01T00:00:00Z',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Path ID Poisoning',
+    collection: 'parts',
+    operation: 'create',
+    docId: 'bad$id!with@symbols',
+    auth: { uid: 'user_123', email_verified: true },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Immutable Field Tampering on Part Update',
+    collection: 'parts',
+    operation: 'update',
+    docId: 'part_001',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      ownerId: 'user_999',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Value Poisoning on Whitelisted Update Key',
+    collection: 'parts',
+    operation: 'update',
+    docId: 'part_001',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      standardPack: -999,
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Invalid Enum on LabelTransaction',
+    collection: 'label_transactions',
+    operation: 'create',
+    docId: 'trx_001',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      transactionType: 'INVALID_ENUM',
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Unbounded Array Overflow on LabelTransaction',
+    collection: 'label_transactions',
+    operation: 'create',
+    docId: 'trx_002',
+    auth: { uid: 'user_123', email_verified: true },
+    payload: {
+      partNumbers: Array.from({ length: 15 }, (_, i) => `PRT-${i}`),
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Cross-Tenant List/Get Scraping',
+    collection: 'parts',
+    operation: 'get',
+    docId: 'part_owned_by_999',
+    auth: { uid: 'user_123', email_verified: true },
+    expectedResult: 'PERMISSION_DENIED',
+  },
+];
