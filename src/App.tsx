@@ -9,14 +9,13 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
-  writeBatch,
 } from 'firebase/firestore';
 import { KeyRound, LogOut, Printer, Shield, ShieldCheck } from 'lucide-react';
 import {
@@ -51,6 +50,13 @@ import {
   loadPersistedMasterParts,
   savePersistedMasterParts,
 } from './utils/excelUpload';
+import {
+  CLOUD_CATALOG_VERSION_STORAGE_KEY,
+  CloudCatalogMetaState,
+  downloadFullPartCatalogFromCloud,
+  SHARED_CATALOG_META_DOC_ID,
+  uploadFullPartCatalogToCloud,
+} from './utils/cloudPartCatalog';
 import {
   loadThermalPrintJob,
   saveThermalPrintJob,
@@ -107,24 +113,49 @@ export function AppContent() {
     return [];
   });
   const [partsLoading, setPartsLoading] = useState<boolean>(false);
+  const [indexedDbHydrated, setIndexedDbHydrated] = useState<boolean>(false);
+  const [cloudCatalogMeta, setCloudCatalogMeta] =
+    useState<CloudCatalogMetaState | null>(null);
+  const [cloudPartsSyncing, setCloudPartsSyncing] = useState<boolean>(false);
+  const [cloudPartsSyncMessage, setCloudPartsSyncMessage] = useState<
+    string | null
+  >(null);
+  const [cloudStaffLoading, setCloudStaffLoading] = useState<boolean>(false);
 
-  // Hydrate full Master Part catalog from IndexedDB on mount (supports 10,000+ rows beyond 5MB localStorage limit)
+  const partsRef = React.useRef<PartRecord[]>(parts);
+  partsRef.current = parts;
+  const cloudCatalogMetaRef = React.useRef<CloudCatalogMetaState | null>(null);
+  cloudCatalogMetaRef.current = cloudCatalogMeta;
+  const cloudUploadInFlightRef = React.useRef<boolean>(false);
+  const lastAutoPushKeyRef = React.useRef<string>('');
+  const legacyPartsFallbackLoadedRef = React.useRef<boolean>(false);
+  const syncedLocalStaffOnceRef = React.useRef<boolean>(false);
+
+  // Hydrate full Master Part catalog from IndexedDB on mount (supports 35,000+ rows beyond 5MB localStorage limit)
   useEffect(() => {
     let mounted = true;
-    loadPersistedMasterParts<PartRecord>().then((persisted) => {
-      if (!mounted || !persisted || persisted.length === 0) return;
-      const normalized = persisted.map((p) => {
-        const wh = normalizeWarehouseCode(p.warehouse || p.supplier);
-        const sc = p.stockCode || p.partNumber;
-        return {
-          ...p,
-          warehouse: wh,
-          supplier: wh,
-          barcodeValue: buildCombinedBarcode(sc, wh),
-        };
+    loadPersistedMasterParts<PartRecord>()
+      .then((persisted) => {
+        if (!mounted) return;
+        if (persisted && persisted.length > 0) {
+          const normalized = persisted.map((p) => {
+            const wh = normalizeWarehouseCode(p.warehouse || p.supplier);
+            const sc = p.stockCode || p.partNumber;
+            return {
+              ...p,
+              warehouse: wh,
+              supplier: wh,
+              barcodeValue: buildCombinedBarcode(sc, wh),
+            };
+          });
+          setParts((prev) =>
+            normalized.length >= prev.length ? normalized : prev
+          );
+        }
+      })
+      .finally(() => {
+        if (mounted) setIndexedDbHydrated(true);
       });
-      setParts((prev) => (normalized.length >= prev.length ? normalized : prev));
-    });
     return () => {
       mounted = false;
     };
@@ -327,76 +358,222 @@ export function AppContent() {
     return unsub;
   }, []);
 
-  // 2. Live Firestore Subscription for Master Parts (/parts)
+  // Helper: Upload full Master Part catalog (all 35,000+ rows) to Cloud in compact ~30 chunks
+  const syncPartsCatalogToCloud = async (nextParts: PartRecord[]) => {
+    if (!user) return;
+    if (cloudUploadInFlightRef.current) return;
+    cloudUploadInFlightRef.current = true;
+    setCloudPartsSyncing(true);
+    setCloudPartsSyncMessage(
+      nextParts.length > 0
+        ? `Mempersiapkan sinkronisasi ${nextParts.length.toLocaleString('id-ID')} Master Part ke Database Cloud...`
+        : 'Mengosongkan katalog Master Part di Database Cloud...'
+    );
+
+    const path = `part_catalog_meta/${SHARED_CATALOG_META_DOC_ID}`;
+    try {
+      const meta = await uploadFullPartCatalogToCloud({
+        db,
+        uid: user.uid,
+        parts: nextParts,
+        previousTotalChunks: cloudCatalogMetaRef.current?.totalChunks || 0,
+        onProgress: (done, total) => {
+          setCloudPartsSyncMessage(
+            `Mengunggah Master Part ke Cloud: paket ${done}/${total} (${nextParts.length.toLocaleString('id-ID')} part)...`
+          );
+        },
+      });
+      setCloudCatalogMeta(meta);
+      cloudCatalogMetaRef.current = meta;
+      setCloudPartsSyncMessage(
+        meta.totalItems > 0
+          ? `Sinkronisasi selesai (${meta.totalItems.toLocaleString('id-ID')} part dalam ${meta.totalChunks} paket Cloud).`
+          : 'Katalog Master Part Cloud telah dikosongkan.'
+      );
+    } catch (error) {
+      setCloudPartsSyncMessage(
+        `Gagal menyinkronkan ke Cloud: ${
+          error instanceof Error ? error.message : 'Kesalahan jaringan'
+        }`
+      );
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } finally {
+      cloudUploadInFlightRef.current = false;
+      setCloudPartsSyncing(false);
+    }
+  };
+
+  // 2. Live Firestore Subscription for Shared Chunked Master Part Catalog (Supports 35,000+ rows identically across all browsers)
   useEffect(() => {
     const uid = user?.uid;
-    if (!authReady || !uid) {
+    if (!authReady || !uid || !indexedDbHydrated) {
       return;
     }
 
-    setPartsLoading(true);
-    const partsPath = 'parts';
-    const q = query(
-      collection(db, partsPath),
-      where('ownerId', '==', uid)
-    );
+    const metaDocRef = doc(db, 'part_catalog_meta', SHARED_CATALOG_META_DOC_ID);
+    const metaPath = `part_catalog_meta/${SHARED_CATALOG_META_DOC_ID}`;
 
     const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const loaded: PartRecord[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const stockCode = String(data.stockCode || data.partNumber || 'STK001');
-          const warehouse = normalizeWarehouseCode(String(data.warehouse || data.supplier || 'LBR1'));
-          return {
-            id: docSnap.id,
-            stockCode,
-            partNumber: String(data.partNumber || stockCode),
-            partName: String(data.partName || ''),
-            category: String(data.category || 'Mechanical'),
-            unit: String(data.unit || 'PCS'),
-            standardPack: Number(data.standardPack || 1),
-            rackLocation: String(data.rackLocation || ''),
-            warehouse,
-            supplier: warehouse,
-            barcodeValue: buildCombinedBarcode(stockCode, warehouse),
-            ownerId: String(data.ownerId || ''),
-            createdAt: data.createdAt,
-            updatedAt: data.updatedAt,
+      metaDocRef,
+      (snap) => {
+        if (cloudUploadInFlightRef.current) return;
+
+        if (snap.exists()) {
+          const d = snap.data();
+          const meta: CloudCatalogMetaState = {
+            catalogVersion: String(d.catalogVersion || ''),
+            totalChunks: Math.max(0, Number(d.totalChunks || 0)),
+            totalItems: Math.max(0, Number(d.totalItems || 0)),
           };
-        });
-        setParts((prev) => {
-          if (loaded.length === 0 && prev.length > 0) {
-            return prev;
+          setCloudCatalogMeta(meta);
+          cloudCatalogMetaRef.current = meta;
+
+          let localVersion = '';
+          try {
+            localVersion =
+              localStorage.getItem(CLOUD_CATALOG_VERSION_STORAGE_KEY) || '';
+          } catch {
+            // Ignore
           }
-          // Merge Firestore records with local bulk-imported catalog so thousands of local items are preserved
-          const map = new Map<string, PartRecord>();
-          for (const item of prev) {
-            const key = `${item.stockCode.toLowerCase()}__${item.partNumber.toLowerCase()}__${item.warehouse.toLowerCase()}__${item.rackLocation.toLowerCase()}`;
-            map.set(key, item);
+
+          // If local browser already has the exact same catalog version & item count, skip chunk download
+          if (
+            meta.catalogVersion &&
+            localVersion === meta.catalogVersion &&
+            partsRef.current.length === meta.totalItems
+          ) {
+            setPartsLoading(false);
+            return;
           }
-          for (const item of loaded) {
-            const key = `${item.stockCode.toLowerCase()}__${item.partNumber.toLowerCase()}__${item.warehouse.toLowerCase()}__${item.rackLocation.toLowerCase()}`;
-            map.set(key, item);
+
+          if (meta.totalItems === 0 || meta.totalChunks === 0) {
+            setParts([]);
+            void savePersistedMasterParts([]);
+            try {
+              localStorage.setItem(
+                CLOUD_CATALOG_VERSION_STORAGE_KEY,
+                meta.catalogVersion
+              );
+            } catch {
+              // Ignore
+            }
+            setPartsLoading(false);
+            return;
           }
-          const merged = Array.from(map.values()).sort((a, b) =>
-            a.stockCode.localeCompare(b.stockCode)
+
+          // Download all chunks from Cloud so every browser gets 100% of Master Parts (e.g. all 35,942 rows)
+          setPartsLoading(true);
+          setCloudPartsSyncing(true);
+          setCloudPartsSyncMessage(
+            `Mengunduh ${meta.totalItems.toLocaleString('id-ID')} Master Part dari Database Cloud...`
           );
-          void savePersistedMasterParts(merged);
-          return merged;
-        });
-        setPartsLoading(false);
+
+          void downloadFullPartCatalogFromCloud({
+            db,
+            totalChunks: meta.totalChunks,
+            onProgress: (loaded, total) => {
+              setCloudPartsSyncMessage(
+                `Mengunduh Master Part dari Cloud: paket ${loaded}/${total}...`
+              );
+            },
+          })
+            .then((downloaded) => {
+              const sorted = downloaded.sort((a, b) =>
+                a.stockCode.localeCompare(b.stockCode)
+              );
+              setParts(sorted);
+              void savePersistedMasterParts(sorted);
+              try {
+                localStorage.setItem(
+                  CLOUD_CATALOG_VERSION_STORAGE_KEY,
+                  meta.catalogVersion
+                );
+              } catch {
+                // Ignore
+              }
+              setCloudPartsSyncMessage(
+                `Berhasil memuat ${sorted.length.toLocaleString('id-ID')} Master Part dari Cloud.`
+              );
+            })
+            .catch((err) => {
+              handleFirestoreError(err, OperationType.GET, 'part_catalog_chunks');
+            })
+            .finally(() => {
+              setPartsLoading(false);
+              setCloudPartsSyncing(false);
+            });
+        } else {
+          // Shared chunked catalog does not exist in Firestore yet
+          setCloudCatalogMeta(null);
+          cloudCatalogMetaRef.current = null;
+
+          // If this browser already holds bulk-imported parts (e.g. 35,942 parts in IndexedDB), auto-publish them to Cloud once!
+          if (partsRef.current.length > 0) {
+            const pushKey = `${uid}_${partsRef.current.length}`;
+            if (lastAutoPushKeyRef.current !== pushKey) {
+              lastAutoPushKeyRef.current = pushKey;
+              void syncPartsCatalogToCloud(partsRef.current);
+            }
+            return;
+          }
+
+          // Otherwise, fall back once to legacy /parts collection so existing data is preserved
+          if (!legacyPartsFallbackLoadedRef.current) {
+            legacyPartsFallbackLoadedRef.current = true;
+            setPartsLoading(true);
+            void getDocs(query(collection(db, 'parts'), limit(1500)))
+              .then((legacySnap) => {
+                if (legacySnap.empty) return;
+                const loaded: PartRecord[] = legacySnap.docs.map((docSnap) => {
+                  const data = docSnap.data();
+                  const stockCode = String(
+                    data.stockCode || data.partNumber || 'STK001'
+                  );
+                  const warehouse = normalizeWarehouseCode(
+                    String(data.warehouse || data.supplier || 'LBR1')
+                  );
+                  return {
+                    id: docSnap.id,
+                    stockCode,
+                    partNumber: String(data.partNumber || stockCode),
+                    partName: String(data.partName || ''),
+                    category: String(data.category || 'PT Antang Gunung Meratus'),
+                    unit: String(data.unit || 'PCS'),
+                    standardPack: Number(data.standardPack || 1),
+                    rackLocation: String(data.rackLocation || ''),
+                    warehouse,
+                    supplier: warehouse,
+                    barcodeValue: buildCombinedBarcode(stockCode, warehouse),
+                    ownerId: String(data.ownerId || ''),
+                    createdAt: data.createdAt,
+                    updatedAt: data.updatedAt,
+                  };
+                });
+                const sorted = loaded.sort((a, b) =>
+                  a.stockCode.localeCompare(b.stockCode)
+                );
+                setParts((prev) => (prev.length === 0 ? sorted : prev));
+                void savePersistedMasterParts(sorted);
+              })
+              .catch((err) => {
+                handleFirestoreError(err, OperationType.LIST, 'parts');
+              })
+              .finally(() => {
+                setPartsLoading(false);
+              });
+          }
+        }
       },
       (error) => {
         setPartsLoading(false);
-        handleFirestoreError(error, OperationType.LIST, partsPath);
+        handleFirestoreError(error, OperationType.GET, metaPath);
       }
     );
 
     return unsubscribe;
-  }, [authReady, user?.uid]);
+  }, [authReady, user?.uid, indexedDbHydrated]);
 
-  // 3. Live Firestore Subscription for Label Transactions (/label_transactions)
+  // 3. Live Firestore Subscription for Shared Company Label Transactions (/label_transactions)
   useEffect(() => {
     const uid = user?.uid;
     if (!authReady || !uid) {
@@ -405,11 +582,7 @@ export function AppContent() {
 
     setTransactionsLoading(true);
     const trxPath = 'label_transactions';
-    const q = query(
-      collection(db, trxPath),
-      where('ownerId', '==', uid),
-      limit(100)
-    );
+    const q = query(collection(db, trxPath), limit(150));
 
     const unsubscribe = onSnapshot(
       q,
@@ -447,6 +620,11 @@ export function AppContent() {
           return tB - tA;
         });
         setTransactions(loaded);
+        try {
+          localStorage.setItem('AGM_LOCAL_TRX_CACHE', JSON.stringify(loaded));
+        } catch {
+          // Ignore quota error
+        }
         setTransactionsLoading(false);
       },
       (error) => {
@@ -469,7 +647,7 @@ export function AppContent() {
     }
   };
 
-  // Master Part CRUD Operations
+  // Master Part CRUD Operations (Synced 100% via Shared Chunked Cloud Catalog)
   const handleCreatePart = async (input: PartInput) => {
     const clean = sanitizePartInput(input);
     const docId = generateSafeDocId('part');
@@ -479,24 +657,13 @@ export function AppContent() {
       supplier: clean.warehouse,
       ownerId: user?.uid || 'local',
     };
-    setParts((prev) => {
-      const next = [...prev, localRecord].sort((a, b) =>
-        a.stockCode.localeCompare(b.stockCode)
-      );
-      void savePersistedMasterParts(next);
-      return next;
-    });
-    if (!user) return;
-    const path = `parts/${docId}`;
-    try {
-      await setDoc(doc(db, 'parts', docId), {
-        ...clean,
-        ownerId: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+    const next = [...partsRef.current, localRecord].sort((a, b) =>
+      a.stockCode.localeCompare(b.stockCode)
+    );
+    setParts(next);
+    void savePersistedMasterParts(next);
+    if (user) {
+      await syncPartsCatalogToCloud(next);
     }
   };
 
@@ -519,108 +686,59 @@ export function AppContent() {
       };
     });
 
-    setParts((prev) => {
-      const next = (replaceExisting ? newRecords : [...prev, ...newRecords]).sort(
-        (a, b) => a.stockCode.localeCompare(b.stockCode)
-      );
-      void savePersistedMasterParts(next);
-      return next;
-    });
+    const next = (
+      replaceExisting ? newRecords : [...partsRef.current, ...newRecords]
+    ).sort((a, b) => a.stockCode.localeCompare(b.stockCode));
 
-    // If connected to Google Cloud, sync in background batches (Firestore max 500 ops/batch)
+    setParts(next);
+    void savePersistedMasterParts(next);
+
+    // Sync ALL items (including 35,000+ rows) to Cloud in compact ~30 chunks
     if (user) {
-      const uid = user.uid;
-      const CHUNK_SIZE = 400;
-      // Sync up to 1,200 documents to Firestore in the background while IndexedDB + localStorage hold all thousands of items
-      const cloudTarget = newRecords.slice(0, 1200);
-      void (async () => {
-        for (let i = 0; i < cloudTarget.length; i += CHUNK_SIZE) {
-          const chunk = cloudTarget.slice(i, i + CHUNK_SIZE);
-          const batch = writeBatch(db);
-          for (const rec of chunk) {
-            batch.set(doc(db, 'parts', rec.id), {
-              stockCode: rec.stockCode,
-              partNumber: rec.partNumber,
-              partName: rec.partName,
-              category: rec.category,
-              unit: rec.unit,
-              standardPack: rec.standardPack,
-              rackLocation: rec.rackLocation,
-              warehouse: rec.warehouse,
-              supplier: rec.warehouse,
-              barcodeValue: rec.barcodeValue,
-              ownerId: uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-          try {
-            await batch.commit();
-          } catch {
-            // Stop further cloud batches if Firestore quota is reached; local IndexedDB holds 100% of items
-            break;
-          }
-        }
-      })();
+      void syncPartsCatalogToCloud(next);
     }
   };
 
   const handleClearAllParts = async () => {
     setParts([]);
     await savePersistedMasterParts([]);
+    if (user) {
+      await syncPartsCatalogToCloud([]);
+    }
   };
 
   const handleUpdatePart = async (id: string, input: PartInput) => {
     const clean = sanitizePartInput(input);
-    setParts((prev) => {
-      const next = prev
-        .map((p) =>
-          p.id === id
-            ? {
-                ...p,
-                ...clean,
-                supplier: clean.warehouse,
-              }
-            : p
-        )
-        .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
-      void savePersistedMasterParts(next);
-      return next;
-    });
-    if (!user || id.startsWith('part_')) return;
-    const path = `parts/${id}`;
-    try {
-      await updateDoc(doc(db, 'parts', id), {
-        stockCode: clean.stockCode,
-        partNumber: clean.partNumber,
-        partName: clean.partName,
-        category: clean.category,
-        unit: clean.unit,
-        standardPack: clean.standardPack,
-        rackLocation: clean.rackLocation,
-        warehouse: clean.warehouse,
-        supplier: clean.warehouse,
-        barcodeValue: clean.barcodeValue,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+    const next = partsRef.current
+      .map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              ...clean,
+              supplier: clean.warehouse,
+            }
+          : p
+      )
+      .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
+    setParts(next);
+    void savePersistedMasterParts(next);
+    if (user) {
+      await syncPartsCatalogToCloud(next);
     }
   };
 
   const handleDeletePart = async (id: string) => {
-    setParts((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      void savePersistedMasterParts(next);
-      return next;
-    });
-    if (!user) return;
-    const path = `parts/${id}`;
-    try {
-      await deleteDoc(doc(db, 'parts', id));
-    } catch {
-      // Ignore if doc only existed in local bulk import
+    const next = partsRef.current.filter((p) => p.id !== id);
+    setParts(next);
+    void savePersistedMasterParts(next);
+    if (user) {
+      await syncPartsCatalogToCloud(next);
     }
+  };
+
+  const handleSyncAllPartsToCloud = async () => {
+    if (!user) return;
+    await syncPartsCatalogToCloud(partsRef.current);
   };
 
   // Send selected Master Parts into the 70x50mm Batch Print Queue
@@ -873,22 +991,21 @@ export function AppContent() {
     }
   };
 
-  // 4. Live Firestore Subscriptions for RBAC Permissions & Staff Accounts
+  // 4. Live Firestore Subscriptions for Shared Company RBAC Permissions & Staff Accounts
   useEffect(() => {
     const uid = user?.uid;
     if (!authReady || !uid) return;
 
+    setCloudStaffLoading(true);
     const configPath = 'rbac_configs';
-    const qConfig = query(
-      collection(db, configPath),
-      where('ownerId', '==', uid),
-      limit(1)
-    );
+    const qConfig = query(collection(db, configPath), limit(20));
     const unsubConfig = onSnapshot(
       qConfig,
       (snap) => {
         if (!snap.empty) {
-          const d = snap.docs[0].data();
+          const preferred =
+            snap.docs.find((d) => d.id === 'rbac_shared_agm') || snap.docs[0];
+          const d = preferred.data();
           const loadedPerms: RolePermissionMatrix = {
             canPrintLabels: Boolean(d.canPrintLabels ?? true),
             canUploadExcelQueue: Boolean(d.canUploadExcelQueue ?? true),
@@ -915,65 +1032,123 @@ export function AppContent() {
     );
 
     const staffPath = 'staff_accounts';
-    const qStaff = query(
-      collection(db, staffPath),
-      where('ownerId', '==', uid),
-      limit(50)
-    );
+    const qStaff = query(collection(db, staffPath), limit(200));
     const unsubStaff = onSnapshot(
       qStaff,
       (snap) => {
-        if (!snap.empty) {
-          let resetMap: Record<string, boolean> = {};
-          try {
-            const rawMap = localStorage.getItem('AGM_FORCE_RESET_MAP');
-            if (rawMap) resetMap = JSON.parse(rawMap) as Record<string, boolean>;
-          } catch {
-            // Ignore
-          }
+        setCloudStaffLoading(false);
+        let resetMap: Record<string, boolean> = {};
+        try {
+          const rawMap = localStorage.getItem('AGM_FORCE_RESET_MAP');
+          if (rawMap) resetMap = JSON.parse(rawMap) as Record<string, boolean>;
+        } catch {
+          // Ignore
+        }
 
-          const cloudStaff: StaffAccountRecord[] = snap.docs.map((docSnap) => {
-            const d = docSnap.data();
-            const uname = String(d.username || '');
-            return {
-              id: docSnap.id,
-              username: uname,
-              fullName: String(d.fullName || ''),
-              role: (d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN') as UserRole,
-              pinCode: String(d.pinCode || '1234'),
-              warehouseAssigned: normalizeWarehouseCode(String(d.warehouseAssigned || 'LBR1')),
-              active: Boolean(d.active ?? true),
-              mustResetPassword:
-                typeof d.mustResetPassword === 'boolean'
-                  ? d.mustResetPassword
-                  : Boolean(resetMap[uname.toLowerCase()]),
-              activeSessionToken:
-                typeof d.activeSessionToken === 'string' && d.activeSessionToken
-                  ? d.activeSessionToken
-                  : undefined,
-              ownerId: String(d.ownerId || ''),
-              createdAt: d.createdAt,
-              updatedAt: d.updatedAt,
-            };
-          });
-          const merged = [
-            ...DEFAULT_STAFF_ACCOUNTS.filter(
-              (def) =>
-                !cloudStaff.some(
-                  (c) => c.username.toLowerCase() === def.username.toLowerCase()
-                )
+        // Deduplicate by username (keep the most recently updated Firestore doc if legacy duplicates exist)
+        const byUsername = new Map<string, StaffAccountRecord>();
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          const uname = String(d.username || '').trim();
+          if (!uname) continue;
+          const unameLower = uname.toLowerCase();
+          const rec: StaffAccountRecord = {
+            id: docSnap.id,
+            username: uname,
+            fullName: String(d.fullName || ''),
+            role: (d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN') as UserRole,
+            pinCode: String(d.pinCode || '1234'),
+            warehouseAssigned: normalizeWarehouseCode(
+              String(d.warehouseAssigned || 'LBR1')
             ),
-            ...cloudStaff,
-          ];
-          setStaffAccounts(merged);
-          try {
-            localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(merged));
-          } catch {
-            // Ignore
+            active: Boolean(d.active ?? true),
+            mustResetPassword:
+              typeof d.mustResetPassword === 'boolean'
+                ? d.mustResetPassword
+                : Boolean(resetMap[unameLower]),
+            activeSessionToken:
+              typeof d.activeSessionToken === 'string' && d.activeSessionToken
+                ? d.activeSessionToken
+                : undefined,
+            ownerId: String(d.ownerId || ''),
+            createdAt: d.createdAt,
+            updatedAt: d.updatedAt,
+          };
+
+          const prevRec = byUsername.get(unameLower);
+          if (!prevRec) {
+            byUsername.set(unameLower, rec);
+          } else {
+            const prevTs = prevRec.updatedAt?.toMillis?.() || 0;
+            const curTs = rec.updatedAt?.toMillis?.() || 0;
+            if (curTs >= prevTs) {
+              byUsername.set(unameLower, rec);
+            }
           }
         }
+
+        const cloudStaff = Array.from(byUsername.values());
+
+        // One-time auto-push: if this browser had local custom accounts created while offline, sync them up to Firestore
+        if (!syncedLocalStaffOnceRef.current) {
+          syncedLocalStaffOnceRef.current = true;
+          try {
+            const rawLocal = localStorage.getItem('AGM_STAFF_ACCOUNTS');
+            if (rawLocal) {
+              const localList = JSON.parse(rawLocal) as StaffAccountRecord[];
+              const missingInCloud = localList.filter(
+                (loc) =>
+                  loc.id &&
+                  !loc.id.startsWith('default-') &&
+                  !byUsername.has(loc.username.toLowerCase())
+              );
+              for (const loc of missingInCloud) {
+                const safePin =
+                  (loc.pinCode || '1234').trim().slice(0, 20).length >= 4
+                    ? (loc.pinCode || '1234').trim().slice(0, 20)
+                    : '1234';
+                void setDoc(
+                  doc(db, 'staff_accounts', loc.id),
+                  {
+                    username: (loc.username || 'user').trim().slice(0, 50),
+                    fullName: (loc.fullName || 'Petugas AGM').trim().slice(0, 80),
+                    role: loc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN',
+                    pinCode: safePin,
+                    warehouseAssigned: normalizeWarehouseCode(
+                      loc.warehouseAssigned
+                    ),
+                    active: Boolean(loc.active ?? true),
+                    mustResetPassword: Boolean(loc.mustResetPassword ?? false),
+                    ownerId: uid,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  },
+                  { merge: true }
+                );
+              }
+            }
+          } catch {
+            // Ignore local parse errors
+          }
+        }
+
+        const merged = [
+          ...DEFAULT_STAFF_ACCOUNTS.filter(
+            (def) => !byUsername.has(def.username.toLowerCase())
+          ),
+          ...cloudStaff,
+        ];
+        setStaffAccounts(merged);
+        try {
+          localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(merged));
+        } catch {
+          // Ignore
+        }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, staffPath)
+      (err) => {
+        setCloudStaffLoading(false);
+        handleFirestoreError(err, OperationType.LIST, staffPath);
+      }
     );
 
     return () => {
@@ -1024,16 +1199,17 @@ export function AppContent() {
       );
     if (!targetAcc) return;
 
-    const safeUid = user.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 28);
     const safeUname = unameLower.replace(/[^a-z0-9]/g, '').slice(0, 24) || 'user';
+    // Shared deterministic doc ID across all browsers/devices (no per-UID suffix)
     const docId =
       targetAcc.id && !targetAcc.id.startsWith('default-')
         ? targetAcc.id
-        : `staff_def_${safeUname}_${safeUid}`;
+        : `staff_def_${safeUname}`;
 
     const rawPin = (targetAcc.pinCode || '1234').trim().slice(0, 20);
     const validPin = rawPin.length >= 4 ? rawPin : '1234';
-    const validUsername = (targetAcc.username || 'admin').trim().slice(0, 50) || 'admin';
+    const validUsername =
+      (targetAcc.username || 'admin').trim().slice(0, 50) || 'admin';
     const validFullName =
       (targetAcc.fullName || 'Petugas Gudang AGM').trim().slice(0, 80) ||
       'Petugas Gudang AGM';
@@ -1313,7 +1489,7 @@ export function AppContent() {
       // Ignore
     }
     if (!user) return;
-    const configDocId = `rbac_${user.uid.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64)}`;
+    const configDocId = 'rbac_shared_agm';
     const path = `rbac_configs/${configDocId}`;
     try {
       await setDoc(doc(db, 'rbac_configs', configDocId), {
@@ -1377,6 +1553,7 @@ export function AppContent() {
         pinCode: localRecord.pinCode,
         warehouseAssigned: localRecord.warehouseAssigned,
         active: localRecord.active,
+        mustResetPassword: localRecord.mustResetPassword,
         ownerId: user.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1431,18 +1608,30 @@ export function AppContent() {
       );
     }
 
-    if (!user || id.startsWith('default-')) return;
-    const path = `staff_accounts/${id}`;
+    if (!user) return;
+    const safeUname =
+      input.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
+      'user';
+    const targetDocId = id.startsWith('default-')
+      ? `staff_def_${safeUname}`
+      : id;
+    const path = `staff_accounts/${targetDocId}`;
     try {
-      await updateDoc(doc(db, 'staff_accounts', id), {
-        username: input.username.slice(0, 50),
-        fullName: input.fullName.slice(0, 80),
-        role: input.role,
-        pinCode: input.pinCode.slice(0, 20),
-        warehouseAssigned: input.warehouseAssigned.slice(0, 60),
-        active: input.active,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'staff_accounts', targetDocId),
+        {
+          username: input.username.slice(0, 50),
+          fullName: input.fullName.slice(0, 80),
+          role: input.role,
+          pinCode: input.pinCode.slice(0, 20),
+          warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+          active: input.active,
+          mustResetPassword: mustReset,
+          ownerId: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
@@ -1481,13 +1670,30 @@ export function AppContent() {
       // Ignore
     }
 
-    if (!user || id.startsWith('default-')) return;
-    const path = `staff_accounts/${id}`;
+    if (!user) return;
+    const safeUname =
+      target.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
+      'user';
+    const targetDocId = id.startsWith('default-')
+      ? `staff_def_${safeUname}`
+      : id;
+    const path = `staff_accounts/${targetDocId}`;
     try {
-      await updateDoc(doc(db, 'staff_accounts', id), {
-        pinCode: cleanPass,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'staff_accounts', targetDocId),
+        {
+          username: target.username.slice(0, 50),
+          fullName: target.fullName.slice(0, 80),
+          role: target.role,
+          pinCode: cleanPass,
+          warehouseAssigned: normalizeWarehouseCode(target.warehouseAssigned),
+          active: Boolean(target.active ?? true),
+          mustResetPassword: mustResetOnNextLogin,
+          ownerId: user.uid,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
@@ -1700,6 +1906,10 @@ export function AppContent() {
         onLoginSuccess={handleSwitchSession}
         onCompleteFirstLoginReset={handleCompleteFirstLoginReset}
         logoutNotice={logoutNotice}
+        cloudUserEmail={user?.email || null}
+        cloudStaffLoading={cloudStaffLoading}
+        onConnectCloudDatabase={handleSignIn}
+        cloudAuthError={authError}
       />
     );
   }
@@ -1920,6 +2130,12 @@ export function AppContent() {
             activeRole={activeSession.role}
             activeSession={activeSession}
             availableWarehouses={availableWarehouses}
+            cloudUserEmail={user?.email || null}
+            cloudCatalogItemCount={cloudCatalogMeta?.totalItems ?? null}
+            cloudSyncing={cloudPartsSyncing}
+            cloudSyncMessage={cloudPartsSyncMessage}
+            onSyncAllPartsToCloud={handleSyncAllPartsToCloud}
+            onConnectCloudDatabase={handleSignIn}
           />
         )}
 

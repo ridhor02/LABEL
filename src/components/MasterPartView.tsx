@@ -1,12 +1,14 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckSquare,
+  Cloud,
   Download,
   Edit3,
   FileSpreadsheet,
   Lock,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   Sparkles,
   Square,
@@ -47,6 +49,12 @@ interface MasterPartViewProps {
   activeRole?: UserRole;
   activeSession?: ActiveStaffSession;
   availableWarehouses?: string[];
+  cloudUserEmail?: string | null;
+  cloudCatalogItemCount?: number | null;
+  cloudSyncing?: boolean;
+  cloudSyncMessage?: string | null;
+  onSyncAllPartsToCloud?: () => Promise<void>;
+  onConnectCloudDatabase?: () => Promise<void>;
 }
 
 const UNITS: PartUnit[] = ['PCS', 'BOX', 'SET', 'KG', 'ROLL', 'PACK', 'LTR', 'MTR'];
@@ -74,6 +82,12 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   permissions = ADMIN_ALL_PERMISSIONS,
   activeRole = 'ADMIN',
   activeSession,
+  cloudUserEmail,
+  cloudCatalogItemCount,
+  cloudSyncing,
+  cloudSyncMessage,
+  onSyncAllPartsToCloud,
+  onConnectCloudDatabase,
 }) => {
   const isAdmin = (activeSession?.role || activeRole) === 'ADMIN';
   const userWarehouse = normalizeWarehouseCode(activeSession?.warehouseAssigned);
@@ -388,6 +402,81 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
             <span className="px-3 py-2 text-xs font-mono font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
               Mode {activeRole}: Input Part Baru Dibatasi Admin
             </span>
+          )}
+        </div>
+      </div>
+
+      {/* Cloud Sync Status Strip for Full Multi-Browser Master Part Sync (35,000+ rows) */}
+      <div
+        className={`border rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+          !cloudUserEmail
+            ? 'bg-amber-50 border-amber-200 text-amber-950'
+            : cloudSyncing
+            ? 'bg-blue-50 border-blue-200 text-blue-950'
+            : cloudCatalogItemCount === parts.length && parts.length > 0
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+            : 'bg-slate-50 border-slate-200 text-slate-800'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Cloud className="w-4 h-4 shrink-0" />
+          <div className="min-w-0">
+            {!cloudUserEmail ? (
+              <span>
+                <strong>Mode Lokal (Belum Terhubung Cloud):</strong> Hubungkan Database Cloud agar seluruh{' '}
+                <strong>{parts.length.toLocaleString('id-ID')}</strong> Master Part terbaca sama di semua browser & perangkat lain.
+              </span>
+            ) : cloudSyncing ? (
+              <span className="font-medium">
+                {cloudSyncMessage || 'Menyinkronkan seluruh Master Part dengan Database Cloud...'}
+              </span>
+            ) : (
+              <span>
+                <strong>Database Cloud Terhubung ({cloudUserEmail}):</strong>{' '}
+                Tersimpan di Cloud{' '}
+                <strong className="font-mono">
+                  {(cloudCatalogItemCount ?? 0).toLocaleString('id-ID')}
+                </strong>{' '}
+                dari{' '}
+                <strong className="font-mono">
+                  {parts.length.toLocaleString('id-ID')}
+                </strong>{' '}
+                Master Part.
+                {cloudSyncMessage ? ` · ${cloudSyncMessage}` : ''}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!cloudUserEmail && onConnectCloudDatabase ? (
+            <button
+              type="button"
+              onClick={() => void onConnectCloudDatabase()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              Hubungkan Cloud
+            </button>
+          ) : (
+            cloudUserEmail &&
+            isAdmin &&
+            parts.length > 0 &&
+            onSyncAllPartsToCloud && (
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={() => void onSyncAllPartsToCloud()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-blue-800 bg-white border border-blue-300 hover:bg-blue-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`}
+                />
+                {cloudSyncing
+                  ? 'Menyinkronkan...'
+                  : 'Sinkronkan Semua ke Cloud'}
+              </button>
+            )
           )}
         </div>
       </div>

@@ -338,6 +338,89 @@
         "ownerId",
         "updatedAt"
       ]
+    },
+    "PartCatalogMeta": {
+      "title": "PartCatalogMeta",
+      "description": "Metadata versi katalog Master Part tersinkronisasi untuk puluhan ribu item.",
+      "type": "object",
+      "properties": {
+        "catalogVersion": {
+          "type": "string",
+          "description": "Versi unik katalog Master Part saat ini.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "totalChunks": {
+          "type": "integer",
+          "description": "Total dokumen chunk aktif dalam katalog."
+        },
+        "totalItems": {
+          "type": "integer",
+          "description": "Total seluruh item Master Part dalam katalog."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "catalogVersion",
+        "totalChunks",
+        "totalItems",
+        "ownerId",
+        "updatedAt"
+      ]
+    },
+    "PartCatalogChunk": {
+      "title": "PartCatalogChunk",
+      "description": "Potongan (chunk) data Master Part terkompresi dalam format JSON array untuk sinkronisasi cepat puluhan ribu data lintas browser.",
+      "type": "object",
+      "properties": {
+        "catalogVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "totalChunks": {
+          "type": "integer"
+        },
+        "itemCount": {
+          "type": "integer"
+        },
+        "payloadJson": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 750000
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "catalogVersion",
+        "chunkIndex",
+        "totalChunks",
+        "itemCount",
+        "payloadJson",
+        "ownerId",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -345,7 +428,19 @@
       "schema": {
         "$ref": "#/entities/Part"
       },
-      "description": "Koleksi master data part milik pengguna untuk pencetakan label."
+      "description": "Koleksi master data part milik perusahaan untuk pencetakan label."
+    },
+    "/part_catalog_meta/{metaId}": {
+      "schema": {
+        "$ref": "#/entities/PartCatalogMeta"
+      },
+      "description": "Metadata versi katalog Master Part untuk sinkronisasi penuh lintas browser."
+    },
+    "/part_catalog_chunks/{chunkId}": {
+      "schema": {
+        "$ref": "#/entities/PartCatalogChunk"
+      },
+      "description": "Chunk katalog Master Part terkompresi untuk menyimpan 35.000+ part di Cloud."
     },
     "/label_transactions/{transactionId}": {
       "schema": {

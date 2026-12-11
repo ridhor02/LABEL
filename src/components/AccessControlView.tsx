@@ -1369,6 +1369,10 @@ interface StaffLoginScreenProps {
     newPassword: string
   ) => Promise<void>;
   logoutNotice?: string | null;
+  cloudUserEmail?: string | null;
+  cloudStaffLoading?: boolean;
+  onConnectCloudDatabase?: () => Promise<void>;
+  cloudAuthError?: string | null;
 }
 
 /**
@@ -1379,11 +1383,16 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
   onLoginSuccess,
   onCompleteFirstLoginReset,
   logoutNotice,
+  cloudUserEmail,
+  cloudStaffLoading,
+  onConnectCloudDatabase,
+  cloudAuthError,
 }) => {
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [connectingCloud, setConnectingCloud] = useState(false);
 
   // First-login password reset step state for newly registered Storeman accounts
   const [pendingResetAccount, setPendingResetAccount] =
@@ -1393,6 +1402,17 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
+
+  const handleConnectCloudClick = async () => {
+    if (!onConnectCloudDatabase) return;
+    setConnectingCloud(true);
+    setErrorMsg(null);
+    try {
+      await onConnectCloudDatabase();
+    } finally {
+      setConnectingCloud(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1404,7 +1424,13 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
       passwordInput
     );
     if (result.error || !result.account) {
-      setErrorMsg(result.error || 'Gagal login.');
+      if (!cloudUserEmail && result.error?.includes('tidak terdaftar')) {
+        setErrorMsg(
+          `Username "${usernameInput.trim()}" belum ditemukan di browser ini karena Database Cloud belum dihubungkan. Klik tombol "Hubungkan Database Cloud (Google)" di atas untuk menyinkronkan seluruh akun dari server.`
+        );
+      } else {
+        setErrorMsg(result.error || 'Gagal login.');
+      }
       return;
     }
 
@@ -1537,6 +1563,53 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
             )}
           </p>
         </div>
+
+        {/* Cloud Database Sync Status Bar on Login Screen */}
+        {!pendingResetAccount && (
+          cloudUserEmail ? (
+            <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-900 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="truncate">
+                  {cloudStaffLoading
+                    ? 'Menyinkronkan akun & database dari Cloud...'
+                    : `Database Cloud Terhubung · ${staffAccounts.length} akun siap digunakan`}
+                </span>
+              </div>
+              <span className="font-mono text-[10px] text-emerald-700 shrink-0">
+                ONLINE
+              </span>
+            </div>
+          ) : (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 space-y-2">
+              <div className="font-semibold flex items-center gap-1.5 text-blue-900">
+                <LogIn className="w-4 h-4 text-blue-600 shrink-0" />
+                Hubungkan Database Cloud di Browser Ini
+              </div>
+              <p className="text-[11px] text-blue-800 leading-relaxed">
+                Agar akun login yang didaftarkan Admin dan seluruh 35.000+ Master Part terbaca sama di browser ini, klik tombol di bawah untuk menghubungkan Database Cloud.
+              </p>
+              {cloudAuthError && (
+                <p className="text-[11px] text-red-700 font-medium">
+                  {cloudAuthError}
+                </p>
+              )}
+              {onConnectCloudDatabase && (
+                <button
+                  type="button"
+                  disabled={connectingCloud}
+                  onClick={handleConnectCloudClick}
+                  className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  {connectingCloud
+                    ? 'Menghubungkan ke Database Cloud...'
+                    : 'Hubungkan Database Cloud (Google)'}
+                </button>
+              )}
+            </div>
+          )
+        )}
 
         {logoutNotice && !errorMsg && !resetSuccessMsg && (
           <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-lg font-medium">

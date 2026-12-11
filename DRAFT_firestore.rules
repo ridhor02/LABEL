@@ -68,8 +68,59 @@ service cloud.firestore {
       data.supplier is string && data.supplier.size() >= 1 && data.supplier.size() <= 80 &&
       data.barcodeValue is string && data.barcodeValue.size() >= 1 && data.barcodeValue.size() <= 100 &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-      data.ownerId == request.auth.uid &&
       data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PartCatalogMeta (/part_catalog_meta/{metaId})
+    function isValidPartCatalogMeta(data) {
+      return data.keys().hasAll([
+        'catalogVersion',
+        'totalChunks',
+        'totalItems',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'catalogVersion',
+        'totalChunks',
+        'totalItems',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.catalogVersion is string && data.catalogVersion.size() >= 1 && data.catalogVersion.size() <= 80 &&
+      data.totalChunks is int && data.totalChunks >= 0 && data.totalChunks <= 250 &&
+      data.totalItems is int && data.totalItems >= 0 && data.totalItems <= 250000 &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PartCatalogChunk (/part_catalog_chunks/{chunkId})
+    function isValidPartCatalogChunk(data) {
+      return data.keys().hasAll([
+        'catalogVersion',
+        'chunkIndex',
+        'totalChunks',
+        'itemCount',
+        'payloadJson',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'catalogVersion',
+        'chunkIndex',
+        'totalChunks',
+        'itemCount',
+        'payloadJson',
+        'ownerId',
+        'updatedAt'
+      ]) &&
+      data.catalogVersion is string && data.catalogVersion.size() >= 1 && data.catalogVersion.size() <= 80 &&
+      data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 250 &&
+      data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 250 &&
+      data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 2000 &&
+      data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 750000 &&
+      data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
       data.updatedAt is timestamp;
     }
 
@@ -141,7 +192,6 @@ service cloud.firestore {
       data.partNumbers is list && data.partNumbers.size() >= 1 && data.partNumbers.size() <= 10 &&
       data.partNumbers[0] is string && data.partNumbers[0].size() >= 1 && data.partNumbers[0].size() <= 60 &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-      data.ownerId == request.auth.uid &&
       data.createdAt is timestamp;
     }
 
@@ -179,7 +229,6 @@ service cloud.firestore {
       (!('mustResetPassword' in data) || data.mustResetPassword is bool) &&
       (!('activeSessionToken' in data) || (data.activeSessionToken is string && data.activeSessionToken.size() >= 1 && data.activeSessionToken.size() <= 120)) &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-      data.ownerId == request.auth.uid &&
       (!('createdAt' in data) || data.createdAt is timestamp) &&
       data.updatedAt is timestamp;
     }
@@ -222,19 +271,18 @@ service cloud.firestore {
       data.canViewTransactions is bool &&
       data.canDeleteTransactions is bool &&
       data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-      data.ownerId == request.auth.uid &&
       data.updatedAt is timestamp;
     }
 
-    // Collection: Master Parts
+    // Collection: Master Parts (Shared company catalog across verified devices/browsers)
     match /parts/{partId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(partId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(partId);
+      allow list: if isSignedIn() && isEmailVerified();
       allow create: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
-        existing().ownerId == request.auth.uid &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
@@ -252,29 +300,73 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(partId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(partId);
     }
 
-    // Collection: Label Transactions (Immutable Audit Log)
+    // Collection: Chunked Master Part Catalog Metadata (Shared across all verified browsers)
+    match /part_catalog_meta/{metaId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(metaId);
+      allow list: if isSignedIn() && isEmailVerified();
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'catalogVersion',
+            'totalChunks',
+            'totalItems',
+            'ownerId',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(metaId);
+    }
+
+    // Collection: Chunked Master Part Catalog Data (Supports 35,000+ Master Parts in ~30 chunks)
+    match /part_catalog_chunks/{chunkId} {
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(chunkId);
+      allow list: if isSignedIn() && isEmailVerified();
+      allow create: if isSignedIn() && isEmailVerified() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isEmailVerified() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'catalogVersion',
+            'chunkIndex',
+            'totalChunks',
+            'itemCount',
+            'payloadJson',
+            'ownerId',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(chunkId);
+    }
+
+    // Collection: Label Transactions (Shared Immutable Audit Log across verified browsers)
     match /label_transactions/{transactionId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(transactionId);
+      allow list: if isSignedIn() && isEmailVerified();
       allow create: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && isValidLabelTransaction(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(transactionId);
     }
 
-    // Collection: Staff Accounts (ADMIN & STOREMAN management)
+    // Collection: Staff Accounts (Shared ADMIN & STOREMAN directory across all verified browsers)
     match /staff_accounts/{staffId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(staffId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(staffId);
+      allow list: if isSignedIn() && isEmailVerified();
       allow create: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
         (!('createdAt' in incoming()) || incoming().createdAt == request.time) &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -286,21 +378,22 @@ service cloud.firestore {
             'active',
             'mustResetPassword',
             'activeSessionToken',
+            'ownerId',
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(staffId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isEmailVerified() && isValidId(staffId);
     }
 
-    // Collection: RBAC Role Permission Configs
+    // Collection: RBAC Role Permission Configs (Shared company RBAC config)
     match /rbac_configs/{configId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(configId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && isEmailVerified() && existing().ownerId == request.auth.uid;
+      allow get: if isSignedIn() && isEmailVerified() && isValidId(configId);
+      allow list: if isSignedIn() && isEmailVerified();
       allow create: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
-        existing().ownerId == request.auth.uid &&
-        incoming().ownerId == existing().ownerId &&
+        incoming().ownerId == request.auth.uid &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'canPrintLabels',
@@ -312,6 +405,7 @@ service cloud.firestore {
             'canDeleteMasterPart',
             'canViewTransactions',
             'canDeleteTransactions',
+            'ownerId',
             'updatedAt'
           ])
         );
