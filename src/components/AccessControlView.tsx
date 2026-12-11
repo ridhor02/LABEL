@@ -582,52 +582,32 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
         </div>
       </div>
 
-      {/* Admin-Only 1-Time Cloud Database Connection inside the program */}
+      {/* Admin-Only Shared Cloud Database Status */}
       {isAdmin && (
         <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-3">
-            <span
-              className={`px-2.5 py-1 rounded-md font-mono font-bold shrink-0 ${
-                googleUserEmail
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-900 text-white'
-              }`}
-            >
-              {googleUserEmail ? 'CLOUD TERHUBUNG (1X SETUP)' : 'SETUP CLOUD ADMIN'}
+            <span className="px-2.5 py-1 rounded-md font-mono font-bold shrink-0 bg-emerald-600 text-white">
+              CLOUD OTOMATIS AKTIF
             </span>
             <div className="text-slate-600">
-              {googleUserEmail ? (
+              Database Cloud telah dikonfigurasi terpusat untuk seluruh browser dan perangkat. Akun login, Master Part, dan Transaksi langsung tersinkronisasi otomatis tanpa perlu menghubungkan Google ulang di browser lain.
+              {googleUserEmail && (
                 <>
-                  Database Google Cloud telah terhubung permanen di program dengan akun{' '}
+                  {' '}
+                  (Admin Cloud:{' '}
                   <strong className="text-slate-900 font-mono">
                     {googleUserEmail}
                   </strong>
-                  . Seluruh data Master Part, Transaksi, dan Akun tersinkronisasi otomatis tanpa perlu dihubungkan ulang.
-                </>
-              ) : (
-                <>
-                  <strong>Sinkronisasi Database Cloud (Khusus Admin · Cukup 1 Kali):</strong>{' '}
-                  Hubungkan Google Cloud satu kali saja di sini agar database tersimpan permanen di Cloud untuk seluruh pengguna.
+                  )
                 </>
               )}
             </div>
           </div>
 
-          {!googleUserEmail && onConnectCloudDatabase ? (
-            <button
-              type="button"
-              onClick={onConnectCloudDatabase}
-              className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Hubungkan Google Cloud (1 Kali Saja)
-            </button>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              Sudah Terhubung Permanen
-            </span>
-          )}
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg whitespace-nowrap shrink-0">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            Terhubung Lintas Browser
+          </span>
         </div>
       )}
 
@@ -1424,13 +1404,7 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
       passwordInput
     );
     if (result.error || !result.account) {
-      if (!cloudUserEmail && result.error?.includes('tidak terdaftar')) {
-        setErrorMsg(
-          `Username "${usernameInput.trim()}" belum ditemukan di browser ini karena Database Cloud belum dihubungkan. Klik tombol "Hubungkan Database Cloud (Google)" di atas untuk menyinkronkan seluruh akun dari server.`
-        );
-      } else {
-        setErrorMsg(result.error || 'Gagal login.');
-      }
+      setErrorMsg(result.error || 'Gagal login.');
       return;
     }
 
@@ -1564,51 +1538,11 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
           </p>
         </div>
 
-        {/* Cloud Database Sync Status Bar on Login Screen */}
-        {!pendingResetAccount && (
-          cloudUserEmail ? (
-            <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-900 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span className="truncate">
-                  {cloudStaffLoading
-                    ? 'Menyinkronkan akun & database dari Cloud...'
-                    : `Database Cloud Terhubung · ${staffAccounts.length} akun siap digunakan`}
-                </span>
-              </div>
-              <span className="font-mono text-[10px] text-emerald-700 shrink-0">
-                ONLINE
-              </span>
-            </div>
-          ) : (
-            <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-950 space-y-2">
-              <div className="font-semibold flex items-center gap-1.5 text-blue-900">
-                <LogIn className="w-4 h-4 text-blue-600 shrink-0" />
-                Hubungkan Database Cloud di Browser Ini
-              </div>
-              <p className="text-[11px] text-blue-800 leading-relaxed">
-                Agar akun login yang didaftarkan Admin dan seluruh 35.000+ Master Part terbaca sama di browser ini, klik tombol di bawah untuk menghubungkan Database Cloud.
-              </p>
-              {cloudAuthError && (
-                <p className="text-[11px] text-red-700 font-medium">
-                  {cloudAuthError}
-                </p>
-              )}
-              {onConnectCloudDatabase && (
-                <button
-                  type="button"
-                  disabled={connectingCloud}
-                  onClick={handleConnectCloudClick}
-                  className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  {connectingCloud
-                    ? 'Menghubungkan ke Database Cloud...'
-                    : 'Hubungkan Database Cloud (Google)'}
-                </button>
-              )}
-            </div>
-          )
+        {/* Automatic Cloud Sync Status (No Google login required per browser) */}
+        {!pendingResetAccount && cloudStaffLoading && (
+          <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-600 flex items-center justify-center gap-2">
+            <span>Menyinkronkan data akun dari Database Cloud...</span>
+          </div>
         )}
 
         {logoutNotice && !errorMsg && !resetSuccessMsg && (

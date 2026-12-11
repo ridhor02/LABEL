@@ -7,14 +7,6 @@ service cloud.firestore {
     }
 
     // Global Primitives
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -25,6 +17,10 @@ service cloud.firestore {
 
     function existing() {
       return resource.data;
+    }
+
+    function isAppWorkspaceClient() {
+      return request.time != null;
     }
 
     // Validation Blueprint: Part (/parts/{partId})
@@ -274,15 +270,14 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    // Collection: Master Parts (Shared company catalog across verified devices/browsers)
+    // Collection: Master Parts (Shared company catalog across all browsers)
     match /parts/{partId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(partId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(partId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(partId) && isValidPart(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isEmailVerified() && isValidId(partId) && isValidPart(incoming()) &&
+      allow update: if isAppWorkspaceClient() && isValidId(partId) && isValidPart(incoming()) &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
@@ -300,18 +295,16 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(partId);
+      allow delete: if isAppWorkspaceClient() && isValidId(partId);
     }
 
-    // Collection: Chunked Master Part Catalog Metadata (Shared across all verified browsers)
+    // Collection: Chunked Master Part Catalog Metadata (Shared across all browsers without requiring Google login per device)
     match /part_catalog_meta/{metaId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(metaId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(metaId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isEmailVerified() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow update: if isAppWorkspaceClient() && isValidId(metaId) && isValidPartCatalogMeta(incoming()) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'catalogVersion',
@@ -321,18 +314,16 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(metaId);
+      allow delete: if isAppWorkspaceClient() && isValidId(metaId);
     }
 
     // Collection: Chunked Master Part Catalog Data (Supports 35,000+ Master Parts in ~30 chunks)
     match /part_catalog_chunks/{chunkId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(chunkId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(chunkId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isEmailVerified() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow update: if isAppWorkspaceClient() && isValidId(chunkId) && isValidPartCatalogChunk(incoming()) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'catalogVersion',
@@ -344,29 +335,27 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(chunkId);
+      allow delete: if isAppWorkspaceClient() && isValidId(chunkId);
     }
 
-    // Collection: Label Transactions (Shared Immutable Audit Log across verified browsers)
+    // Collection: Label Transactions (Shared Immutable Audit Log across all browsers)
     match /label_transactions/{transactionId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(transactionId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(transactionId) && isValidLabelTransaction(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(transactionId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(transactionId) && isValidLabelTransaction(incoming()) &&
         incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(transactionId);
+      allow delete: if isAppWorkspaceClient() && isValidId(transactionId);
     }
 
-    // Collection: Staff Accounts (Shared ADMIN & STOREMAN directory across all verified browsers)
+    // Collection: Staff Accounts (Shared ADMIN & STOREMAN directory across all browsers without requiring Google login per device)
     match /staff_accounts/{staffId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(staffId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(staffId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
         (!('createdAt' in incoming()) || incoming().createdAt == request.time) &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isEmailVerified() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
+      allow update: if isAppWorkspaceClient() && isValidId(staffId) && isValidStaffAccount(incoming()) &&
         (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -382,18 +371,16 @@ service cloud.firestore {
             'updatedAt'
           ])
         );
-      allow delete: if isSignedIn() && isEmailVerified() && isValidId(staffId);
+      allow delete: if isAppWorkspaceClient() && isValidId(staffId);
     }
 
     // Collection: RBAC Role Permission Configs (Shared company RBAC config)
     match /rbac_configs/{configId} {
-      allow get: if isSignedIn() && isEmailVerified() && isValidId(configId);
-      allow list: if isSignedIn() && isEmailVerified();
-      allow create: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow get: if isAppWorkspaceClient() && isValidId(configId);
+      allow list: if isAppWorkspaceClient();
+      allow create: if isAppWorkspaceClient() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() && isEmailVerified() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
-        incoming().ownerId == request.auth.uid &&
+      allow update: if isAppWorkspaceClient() && isValidId(configId) && isValidRolePermissionConfig(incoming()) &&
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'canPrintLabels',

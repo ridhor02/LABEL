@@ -358,9 +358,11 @@ export function AppContent() {
     return unsub;
   }, []);
 
+  // Shared workspace ownerId so every browser connects directly to the same live Cloud Database automatically
+  const effectiveOwnerId = user?.uid || 'agm_shared_workspace';
+
   // Helper: Upload full Master Part catalog (all 35,000+ rows) to Cloud in compact ~30 chunks
   const syncPartsCatalogToCloud = async (nextParts: PartRecord[]) => {
-    if (!user) return;
     if (cloudUploadInFlightRef.current) return;
     cloudUploadInFlightRef.current = true;
     setCloudPartsSyncing(true);
@@ -374,7 +376,7 @@ export function AppContent() {
     try {
       const meta = await uploadFullPartCatalogToCloud({
         db,
-        uid: user.uid,
+        uid: effectiveOwnerId,
         parts: nextParts,
         previousTotalChunks: cloudCatalogMetaRef.current?.totalChunks || 0,
         onProgress: (done, total) => {
@@ -403,10 +405,9 @@ export function AppContent() {
     }
   };
 
-  // 2. Live Firestore Subscription for Shared Chunked Master Part Catalog (Supports 35,000+ rows identically across all browsers)
+  // 2. Live Firestore Subscription for Shared Chunked Master Part Catalog (Auto-connected on every browser)
   useEffect(() => {
-    const uid = user?.uid;
-    if (!authReady || !uid || !indexedDbHydrated) {
+    if (!authReady || !indexedDbHydrated) {
       return;
     }
 
@@ -509,7 +510,7 @@ export function AppContent() {
 
           // If this browser already holds bulk-imported parts (e.g. 35,942 parts in IndexedDB), auto-publish them to Cloud once!
           if (partsRef.current.length > 0) {
-            const pushKey = `${uid}_${partsRef.current.length}`;
+            const pushKey = `${effectiveOwnerId}_${partsRef.current.length}`;
             if (lastAutoPushKeyRef.current !== pushKey) {
               lastAutoPushKeyRef.current = pushKey;
               void syncPartsCatalogToCloud(partsRef.current);
@@ -571,12 +572,11 @@ export function AppContent() {
     );
 
     return unsubscribe;
-  }, [authReady, user?.uid, indexedDbHydrated]);
+  }, [authReady, indexedDbHydrated]);
 
-  // 3. Live Firestore Subscription for Shared Company Label Transactions (/label_transactions)
+  // 3. Live Firestore Subscription for Shared Company Label Transactions (Auto-connected on every browser)
   useEffect(() => {
-    const uid = user?.uid;
-    if (!authReady || !uid) {
+    if (!authReady) {
       return;
     }
 
@@ -634,7 +634,7 @@ export function AppContent() {
     );
 
     return unsubscribe;
-  }, [authReady, user?.uid]);
+  }, [authReady]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -655,16 +655,14 @@ export function AppContent() {
       id: docId,
       ...clean,
       supplier: clean.warehouse,
-      ownerId: user?.uid || 'local',
+      ownerId: effectiveOwnerId,
     };
     const next = [...partsRef.current, localRecord].sort((a, b) =>
       a.stockCode.localeCompare(b.stockCode)
     );
     setParts(next);
     void savePersistedMasterParts(next);
-    if (user) {
-      await syncPartsCatalogToCloud(next);
-    }
+    await syncPartsCatalogToCloud(next);
   };
 
   const handleBulkCreateParts = async (
@@ -682,7 +680,7 @@ export function AppContent() {
           .slice(0, 5)}`,
         ...clean,
         supplier: clean.warehouse,
-        ownerId: user?.uid || 'local',
+        ownerId: effectiveOwnerId,
       };
     });
 
@@ -693,18 +691,14 @@ export function AppContent() {
     setParts(next);
     void savePersistedMasterParts(next);
 
-    // Sync ALL items (including 35,000+ rows) to Cloud in compact ~30 chunks
-    if (user) {
-      void syncPartsCatalogToCloud(next);
-    }
+    // Sync ALL items (including 35,000+ rows) to Cloud automatically in compact ~30 chunks
+    void syncPartsCatalogToCloud(next);
   };
 
   const handleClearAllParts = async () => {
     setParts([]);
     await savePersistedMasterParts([]);
-    if (user) {
-      await syncPartsCatalogToCloud([]);
-    }
+    await syncPartsCatalogToCloud([]);
   };
 
   const handleUpdatePart = async (id: string, input: PartInput) => {
@@ -722,22 +716,17 @@ export function AppContent() {
       .sort((a, b) => a.stockCode.localeCompare(b.stockCode));
     setParts(next);
     void savePersistedMasterParts(next);
-    if (user) {
-      await syncPartsCatalogToCloud(next);
-    }
+    await syncPartsCatalogToCloud(next);
   };
 
   const handleDeletePart = async (id: string) => {
     const next = partsRef.current.filter((p) => p.id !== id);
     setParts(next);
     void savePersistedMasterParts(next);
-    if (user) {
-      await syncPartsCatalogToCloud(next);
-    }
+    await syncPartsCatalogToCloud(next);
   };
 
   const handleSyncAllPartsToCloud = async () => {
-    if (!user) return;
     await syncPartsCatalogToCloud(partsRef.current);
   };
 
@@ -867,7 +856,7 @@ export function AppContent() {
           .slice(0, BLUEPRINT_CONSTRAINTS.PART.RACK_MAX) || 'RAK-A01',
       itemsSummary,
       partNumbers: partNumbers.length > 0 ? partNumbers : ['PRT-001'],
-      ownerId: user?.uid || 'local',
+      ownerId: effectiveOwnerId,
     };
 
     setTransactions((prev) => {
@@ -879,10 +868,6 @@ export function AppContent() {
       }
       return next;
     });
-
-    if (!user) {
-      return trxCode;
-    }
 
     const path = `label_transactions/${docId}`;
 
@@ -905,7 +890,7 @@ export function AppContent() {
         rackLocation: localTrx.rackLocation,
         itemsSummary: localTrx.itemsSummary,
         partNumbers: localTrx.partNumbers,
-        ownerId: user.uid,
+        ownerId: effectiveOwnerId,
         createdAt: serverTimestamp(),
       });
     } catch (error) {
@@ -982,7 +967,6 @@ export function AppContent() {
   };
 
   const handleDeleteTransaction = async (id: string) => {
-    if (!user) return;
     const path = `label_transactions/${id}`;
     try {
       await deleteDoc(doc(db, 'label_transactions', id));
@@ -991,10 +975,9 @@ export function AppContent() {
     }
   };
 
-  // 4. Live Firestore Subscriptions for Shared Company RBAC Permissions & Staff Accounts
+  // 4. Live Firestore Subscriptions for Shared Company RBAC Permissions & Staff Accounts (Auto-connected on every browser)
   useEffect(() => {
-    const uid = user?.uid;
-    if (!authReady || !uid) return;
+    if (!authReady) return;
 
     setCloudStaffLoading(true);
     const configPath = 'rbac_configs';
@@ -1119,7 +1102,7 @@ export function AppContent() {
                     ),
                     active: Boolean(loc.active ?? true),
                     mustResetPassword: Boolean(loc.mustResetPassword ?? false),
-                    ownerId: uid,
+                    ownerId: effectiveOwnerId,
                     createdAt: serverTimestamp(),
                     updatedAt: serverTimestamp(),
                   },
@@ -1155,7 +1138,7 @@ export function AppContent() {
       unsubConfig();
       unsubStaff();
     };
-  }, [authReady, user?.uid]);
+  }, [authReady]);
 
   // Ensure browser tab favicon & title are always set
   useEffect(() => {
@@ -1190,7 +1173,6 @@ export function AppContent() {
     username: string,
     newToken: string
   ) => {
-    if (!user) return;
     const unameLower = username.toLowerCase();
     const targetAcc =
       staffAccounts.find((a) => a.username.toLowerCase() === unameLower) ||
@@ -1230,7 +1212,7 @@ export function AppContent() {
           active: Boolean(targetAcc.active ?? true),
           mustResetPassword: Boolean(targetAcc.mustResetPassword ?? false),
           activeSessionToken: newToken.slice(0, 120),
-          ownerId: user.uid,
+          ownerId: effectiveOwnerId,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -1488,13 +1470,12 @@ export function AppContent() {
     } catch {
       // Ignore
     }
-    if (!user) return;
     const configDocId = 'rbac_shared_agm';
     const path = `rbac_configs/${configDocId}`;
     try {
       await setDoc(doc(db, 'rbac_configs', configDocId), {
         ...updated,
-        ownerId: user.uid,
+        ownerId: effectiveOwnerId,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1532,7 +1513,7 @@ export function AppContent() {
       warehouseAssigned: input.warehouseAssigned.slice(0, 60),
       active: input.active,
       mustResetPassword: mustReset,
-      ownerId: user?.uid || 'local',
+      ownerId: effectiveOwnerId,
     };
     persistForceResetFlag(localRecord.username, mustReset);
     const nextList = [...staffAccounts, localRecord];
@@ -1543,7 +1524,6 @@ export function AppContent() {
       // Ignore
     }
 
-    if (!user) return;
     const path = `staff_accounts/${newId}`;
     try {
       await setDoc(doc(db, 'staff_accounts', newId), {
@@ -1554,7 +1534,7 @@ export function AppContent() {
         warehouseAssigned: localRecord.warehouseAssigned,
         active: localRecord.active,
         mustResetPassword: localRecord.mustResetPassword,
-        ownerId: user.uid,
+        ownerId: effectiveOwnerId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1608,7 +1588,6 @@ export function AppContent() {
       );
     }
 
-    if (!user) return;
     const safeUname =
       input.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
       'user';
@@ -1627,7 +1606,7 @@ export function AppContent() {
           warehouseAssigned: input.warehouseAssigned.slice(0, 60),
           active: input.active,
           mustResetPassword: mustReset,
-          ownerId: user.uid,
+          ownerId: effectiveOwnerId,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -1670,7 +1649,6 @@ export function AppContent() {
       // Ignore
     }
 
-    if (!user) return;
     const safeUname =
       target.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
       'user';
@@ -1689,7 +1667,7 @@ export function AppContent() {
           warehouseAssigned: normalizeWarehouseCode(target.warehouseAssigned),
           active: Boolean(target.active ?? true),
           mustResetPassword: mustResetOnNextLogin,
-          ownerId: user.uid,
+          ownerId: effectiveOwnerId,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -1715,7 +1693,7 @@ export function AppContent() {
     } catch {
       // Ignore
     }
-    if (!user || id.startsWith('default-')) return;
+    if (id.startsWith('default-')) return;
     const path = `staff_accounts/${id}`;
     try {
       await deleteDoc(doc(db, 'staff_accounts', id));

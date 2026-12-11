@@ -409,9 +409,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
       {/* Cloud Sync Status Strip for Full Multi-Browser Master Part Sync (35,000+ rows) */}
       <div
         className={`border rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
-          !cloudUserEmail
-            ? 'bg-amber-50 border-amber-200 text-amber-950'
-            : cloudSyncing
+          cloudSyncing
             ? 'bg-blue-50 border-blue-200 text-blue-950'
             : cloudCatalogItemCount === parts.length && parts.length > 0
             ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
@@ -421,19 +419,15 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <Cloud className="w-4 h-4 shrink-0" />
           <div className="min-w-0">
-            {!cloudUserEmail ? (
-              <span>
-                <strong>Mode Lokal (Belum Terhubung Cloud):</strong> Hubungkan Database Cloud agar seluruh{' '}
-                <strong>{parts.length.toLocaleString('id-ID')}</strong> Master Part terbaca sama di semua browser & perangkat lain.
-              </span>
-            ) : cloudSyncing ? (
+            {cloudSyncing ? (
               <span className="font-medium">
-                {cloudSyncMessage || 'Menyinkronkan seluruh Master Part dengan Database Cloud...'}
+                {cloudSyncMessage ||
+                  'Menyinkronkan seluruh Master Part dengan Database Cloud...'}
               </span>
             ) : (
               <span>
-                <strong>Database Cloud Terhubung ({cloudUserEmail}):</strong>{' '}
-                Tersimpan di Cloud{' '}
+                <strong>Database Cloud Aktif Otomatis:</strong> Tersimpan di
+                Cloud{' '}
                 <strong className="font-mono">
                   {(cloudCatalogItemCount ?? 0).toLocaleString('id-ID')}
                 </strong>{' '}
@@ -449,34 +443,20 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {!cloudUserEmail && onConnectCloudDatabase ? (
+          {isAdmin && parts.length > 0 && onSyncAllPartsToCloud && (
             <button
               type="button"
-              onClick={() => void onConnectCloudDatabase()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              disabled={cloudSyncing}
+              onClick={() => void onSyncAllPartsToCloud()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-blue-800 bg-white border border-blue-300 hover:bg-blue-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Cloud className="w-3.5 h-3.5" />
-              Hubungkan Cloud
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`}
+              />
+              {cloudSyncing
+                ? 'Menyinkronkan...'
+                : 'Sinkronkan Semua ke Cloud'}
             </button>
-          ) : (
-            cloudUserEmail &&
-            isAdmin &&
-            parts.length > 0 &&
-            onSyncAllPartsToCloud && (
-              <button
-                type="button"
-                disabled={cloudSyncing}
-                onClick={() => void onSyncAllPartsToCloud()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-blue-800 bg-white border border-blue-300 hover:bg-blue-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`}
-                />
-                {cloudSyncing
-                  ? 'Menyinkronkan...'
-                  : 'Sinkronkan Semua ke Cloud'}
-              </button>
-            )
           )}
         </div>
       </div>
