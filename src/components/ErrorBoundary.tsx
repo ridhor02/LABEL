@@ -31,7 +31,13 @@ export class ErrorBoundary extends React.Component<
         details = JSON.stringify(parsed, null, 2);
       }
     } catch {
-      // Not a JSON FirestoreErrorInfo
+      if (
+        errorMessage.includes('removeChild') ||
+        errorMessage.includes('insertBefore')
+      ) {
+        errorMessage =
+          'Terjadi gangguan tampilan akibat fitur Terjemahkan Otomatis (Google Translate) di browser. Nonaktifkan terjemahan otomatis untuk situs ini lalu muat ulang aplikasi.';
+      }
     }
 
     return {
@@ -44,7 +50,10 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div
+          translate="no"
+          className="notranslate min-h-screen bg-slate-50 flex items-center justify-center p-6"
+        >
           <div className="max-w-lg w-full bg-white border border-slate-200 rounded-xl p-6">
             <div className="flex items-center gap-3 text-red-600 mb-3">
               <AlertTriangle className="w-6 h-6 shrink-0" />
