@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import {
   buildCombinedBarcode,
+  isLargeLabelFormat,
   LabelQueueItem,
   ThermalLabelSettings,
 } from '../types';
@@ -24,13 +25,14 @@ function buildStandalonePrintHtml(
       : `size: landscape;`;
 
   return `<!doctype html>
-<html lang="id">
+<html lang="id" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8" />
+  <meta name="google" content="notranslate" />
   <title>Cetak Label Thermal PT Antang Gunung Meratus ${settings.widthMm}x${settings.heightMm}mm</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <style>
     @page {
@@ -53,11 +55,17 @@ function buildStandalonePrintHtml(
       padding: 0 !important;
       background: #ffffff !important;
       color: #000000 !important;
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: 'Plus Jakarta Sans', 'Montserrat', 'Arial', 'Helvetica Neue', sans-serif;
     }
-    .font-mono {
-      font-family: 'JetBrains Mono', monospace;
-      font-variant-numeric: tabular-nums;
+    .font-mono, .font-label-code {
+      font-family: 'Montserrat', 'Plus Jakarta Sans', 'Arial', 'Helvetica Neue', sans-serif;
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
+    }
+    .font-label-desc {
+      font-family: 'Plus Jakarta Sans', 'Montserrat', 'Arial', 'Helvetica Neue', sans-serif;
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
     }
     .thermal-print-page {
       page-break-after: always !important;
@@ -261,7 +269,10 @@ function wrapCanvasText(
 }
 
 /**
- * Renders a crisp, binary-black 300 DPI PNG image (827x591 px for 70x50mm) of the PT Antang Gunung Meratus thermal label.
+ * Renders a crisp, binary-black 300 DPI PNG image of the PT Antang Gunung Meratus thermal label:
+ * - 70x50mm Standard: 827 x 591 px
+ * - 150x100mm Large: 1772 x 1181 px (with significantly enlarged STOCK CODE & DESCRIPTION)
+ * Uses Montserrat & Plus Jakarta Sans (clean round hollow '0' with no dot or slash) so thermal ink never bleeds '0' into '8'.
  */
 export async function downloadLabelAs300DpiPng(
   item: LabelQueueItem,
@@ -270,10 +281,21 @@ export async function downloadLabelAs300DpiPng(
   totalCopies: number,
   _transactionCode: string
 ): Promise<void> {
+  try {
+    if (document.fonts && document.fonts.ready) {
+      await document.fonts.ready;
+    }
+  } catch {
+    // Proceed even if font readiness API is unavailable
+  }
+
   const dpi = 300;
   const pxPerMm = dpi / 25.4;
   const widthPx = Math.round(settings.widthMm * pxPerMm);
   const heightPx = Math.round(settings.heightMm * pxPerMm);
+  const isLarge = isLargeLabelFormat(settings);
+  const sx = widthPx / 827;
+  const sy = heightPx / 591;
 
   const canvas = document.createElement('canvas');
   canvas.width = widthPx;
@@ -287,43 +309,53 @@ export async function downloadLabelAs300DpiPng(
     item.stockCode || item.partNumber,
     item.warehouse
   );
+  const stockClassText = (item.stockClass || '-').trim().toUpperCase() || '-';
+  const scText = item.stockCode || item.partNumber || '';
 
   const darkness = settings.thermalDarkness || 'PEKAT_TEBAL';
-  const lineThickness =
-    darkness === 'ULTRA_PEKAT' ? 5 : darkness === 'PEKAT_TEBAL' ? 4 : 3;
+  const lineThickness = Math.round(
+    (darkness === 'ULTRA_PEKAT' ? 5 : darkness === 'PEKAT_TEBAL' ? 4 : 3) *
+      (isLarge ? 1.5 : 1)
+  );
+  // Keep strokes crisp so wide round hollow '0' stays completely open without bleeding into '8'
   const mainTextStroke =
-    darkness === 'ULTRA_PEKAT' ? 1.6 : darkness === 'PEKAT_TEBAL' ? 1.0 : 0;
+    (darkness === 'ULTRA_PEKAT' ? 1.2 : darkness === 'PEKAT_TEBAL' ? 0.65 : 0) *
+    (isLarge ? 1.5 : 1);
   const subTextStroke =
-    darkness === 'ULTRA_PEKAT' ? 1.0 : darkness === 'PEKAT_TEBAL' ? 0.5 : 0;
+    (darkness === 'ULTRA_PEKAT' ? 0.7 : darkness === 'PEKAT_TEBAL' ? 0.35 : 0) *
+    (isLarge ? 1.4 : 1);
+
+  const codeFont = '"Montserrat", "Plus Jakarta Sans", "Arial", sans-serif';
+  const descFont = '"Plus Jakarta Sans", "Montserrat", "Arial", sans-serif';
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, widthPx, heightPx);
 
-  const frameLeft = 18;
-  const frameTop = 16;
+  const frameLeft = Math.round(18 * sx);
+  const frameTop = Math.round(16 * sy);
   const frameW = widthPx - frameLeft * 2;
   const frameH = heightPx - frameTop * 2;
-  const padX = frameLeft + 14;
+  const padX = frameLeft + Math.round(14 * sx);
 
   ctx.strokeStyle = '#000000';
   ctx.fillStyle = '#000000';
   ctx.lineWidth = lineThickness;
   ctx.strokeRect(frameLeft, frameTop, frameW, frameH);
 
-  // 1. Header Strip: PT ANTANG GUNUNG MERATUS (No TRX code)
-  const headerH = 42;
+  // 1. Header Strip: PT ANTANG GUNUNG MERATUS
+  const headerH = isLarge ? Math.round(80) : Math.round(42 * sy);
   if (settings.invertHeaderBlock) {
     ctx.fillStyle = '#000000';
     ctx.fillRect(frameLeft, frameTop, frameW, headerH);
   }
   const headerColor = settings.invertHeaderBlock ? '#ffffff' : '#000000';
 
-  ctx.font = '900 23px "JetBrains Mono", monospace';
+  ctx.font = `700 ${isLarge ? 44 : Math.round(22 * sy)}px ${codeFont}`;
   drawThermalText(
     ctx,
     'PT ANTANG GUNUNG MERATUS',
     padX,
-    frameTop + 29,
+    frameTop + Math.round(headerH * 0.7),
     subTextStroke,
     headerColor
   );
@@ -335,8 +367,8 @@ export async function downloadLabelAs300DpiPng(
   drawThermalText(
     ctx,
     rightHeader,
-    frameLeft + frameW - 14 - rightW,
-    frameTop + 29,
+    frameLeft + frameW - Math.round(14 * sx) - rightW,
+    frameTop + Math.round(headerH * 0.7),
     subTextStroke,
     headerColor
   );
@@ -349,9 +381,9 @@ export async function downloadLabelAs300DpiPng(
   ctx.lineTo(frameLeft + frameW, y);
   ctx.stroke();
 
-  // 2. Row 2: STOCK CODE & PART NO (Left 58%) | Prominent LOKASI RAK Box (Right 42%)
-  const row2H = 104;
-  const splitX = frameLeft + Math.round(frameW * 0.58);
+  // 2. Row 2: STOCK CODE & PART NO (Enlarged on 150x100mm) | Prominent LOKASI RAK Box
+  const row2H = isLarge ? 255 : Math.round(104 * sy);
+  const splitX = frameLeft + Math.round(frameW * (isLarge ? 0.66 : 0.58));
   ctx.beginPath();
   ctx.moveTo(splitX, y);
   ctx.lineTo(splitX, y + row2H);
@@ -359,126 +391,207 @@ export async function downloadLabelAs300DpiPng(
   ctx.lineTo(frameLeft + frameW, y + row2H);
   ctx.stroke();
 
-  ctx.font = '800 16px "JetBrains Mono", monospace';
-  drawThermalText(ctx, 'STOCK CODE:', padX, y + 22, subTextStroke);
-  ctx.font = '900 34px "JetBrains Mono", monospace';
+  ctx.font = `700 ${isLarge ? 30 : Math.round(16 * sy)}px ${codeFont}`;
   drawThermalText(
     ctx,
-    (item.stockCode || item.partNumber).slice(0, 18),
+    'STOCK CODE:',
     padX,
-    y + 62,
-    mainTextStroke
-  );
-  ctx.font = '800 20px "JetBrains Mono", monospace';
-  drawThermalText(
-    ctx,
-    `PN: ${item.partNumber.slice(0, 22)}`,
-    padX,
-    y + 92,
+    y + (isLarge ? 44 : Math.round(22 * sy)),
     subTextStroke
   );
 
-  // Right Box: LOKASI RAK / BIN
-  const rackPadX = splitX + 14;
-  ctx.font = '800 16px "JetBrains Mono", monospace';
-  drawThermalText(ctx, 'LOKASI RAK / BIN:', rackPadX, y + 22, subTextStroke);
-  ctx.font = '900 31px "JetBrains Mono", monospace';
+  const scCanvasPx = isLarge
+    ? scText.length > 18
+      ? 68
+      : scText.length > 14
+      ? 82
+      : scText.length > 10
+      ? 96
+      : 108
+    : Math.round((scText.length > 14 ? 28 : 33) * sy);
+  ctx.font = `700 ${scCanvasPx}px ${codeFont}`;
   drawThermalText(
     ctx,
-    (settings.showRackLocation ? item.rackLocation : '-').slice(0, 14),
-    rackPadX,
-    y + 62,
+    scText.slice(0, 22),
+    padX,
+    y + (isLarge ? 156 : Math.round(62 * sy)),
     mainTextStroke
   );
-  ctx.font = '800 16px "JetBrains Mono", monospace';
-  drawThermalText(ctx, `TGL: ${item.prodDate}`, rackPadX, y + 92, subTextStroke);
+
+  ctx.font = `700 ${isLarge ? 40 : Math.round(19 * sy)}px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    `PN: ${item.partNumber.slice(0, 26)}`,
+    padX,
+    y + (isLarge ? 226 : Math.round(92 * sy)),
+    subTextStroke
+  );
+
+  // Right Box: BIN LOCATION
+  const rackPadX = splitX + Math.round(14 * sx);
+  ctx.font = `700 ${isLarge ? 30 : Math.round(16 * sy)}px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    'BIN LOCATION:',
+    rackPadX,
+    y + (isLarge ? 44 : Math.round(22 * sy)),
+    subTextStroke
+  );
+  const rackStr = (settings.showRackLocation ? item.rackLocation : '-').slice(0, 16);
+  ctx.font = `700 ${
+    isLarge ? (rackStr.length > 12 ? 52 : 66) : Math.round(30 * sy)
+  }px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    rackStr,
+    rackPadX,
+    y + (isLarge ? 148 : Math.round(62 * sy)),
+    mainTextStroke
+  );
+  ctx.font = `700 ${isLarge ? 34 : Math.round(16 * sy)}px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    `TGL: ${item.prodDate}`,
+    rackPadX,
+    y + (isLarge ? 226 : Math.round(92 * sy)),
+    subTextStroke
+  );
 
   y += row2H;
 
-  // 3. Row 3: Full-Width NAMA BARANG (Multi-line for long item names)
-  const row3H = 92;
+  // 3. Row 3: Full-Width NAMA BARANG / DESCRIPTION (Significantly enlarged on 150x100mm)
+  const row3H = isLarge ? 310 : Math.round(92 * sy);
   ctx.beginPath();
   ctx.moveTo(frameLeft, y + row3H);
   ctx.lineTo(frameLeft + frameW, y + row3H);
   ctx.stroke();
 
-  ctx.font = '800 15px "JetBrains Mono", monospace';
-  drawThermalText(ctx, 'NAMA BARANG / DESKRIPSI:', padX, y + 20, subTextStroke);
+  ctx.font = `700 ${isLarge ? 30 : Math.round(15 * sy)}px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    'NAMA BARANG / DESKRIPSI:',
+    padX,
+    y + (isLarge ? 42 : Math.round(20 * sy)),
+    subTextStroke
+  );
 
-  const nameFontSize = (item.partName || '').length > 48 ? 20 : 23;
-  ctx.font = `800 ${nameFontSize}px "Plus Jakarta Sans", sans-serif`;
-  const wrappedLines = wrapCanvasText(ctx, item.partName, frameW - 28, 2);
+  const nameLen = (item.partName || '').length;
+  const nameFontSize = isLarge
+    ? nameLen > 105
+      ? 52
+      : nameLen > 75
+      ? 60
+      : nameLen > 45
+      ? 70
+      : 80
+    : Math.round((nameLen > 48 ? 20 : 23) * sy);
+  ctx.font = `700 ${nameFontSize}px ${descFont}`;
+  const maxDescLines = isLarge ? 3 : 2;
+  const wrappedLines = wrapCanvasText(
+    ctx,
+    item.partName,
+    frameW - Math.round(28 * sx),
+    maxDescLines
+  );
   wrappedLines.forEach((line, idx) => {
     drawThermalText(
       ctx,
       line,
       padX,
-      y + 48 + idx * (nameFontSize + 5),
+      y +
+        (isLarge ? 115 : Math.round(48 * sy)) +
+        idx * Math.round(nameFontSize + (isLarge ? 16 : 5 * sy)),
       subTextStroke
     );
   });
 
   y += row3H;
 
-  // 4. Row 4: WAREHOUSE | QTY / ISI | NO DOCUMENT NUMBER
-  const row4H = 72;
-  const col1W = Math.round(frameW * 0.36);
-  const col2W = Math.round(frameW * 0.25);
+  // 4. Row 4: WAREHOUSE | STOCK CLASS | QTY / ISI | NO DOCUMENT NUMBER (21% | 24% | 19% | 36%)
+  const row4H = isLarge ? 160 : Math.round(72 * sy);
+  const c1W = Math.round(frameW * 0.21);
+  const c2W = Math.round(frameW * 0.24);
+  const c3W = Math.round(frameW * 0.19);
 
   ctx.beginPath();
-  ctx.moveTo(frameLeft + col1W, y);
-  ctx.lineTo(frameLeft + col1W, y + row4H);
-  ctx.moveTo(frameLeft + col1W + col2W, y);
-  ctx.lineTo(frameLeft + col1W + col2W, y + row4H);
+  ctx.moveTo(frameLeft + c1W, y);
+  ctx.lineTo(frameLeft + c1W, y + row4H);
+  ctx.moveTo(frameLeft + c1W + c2W, y);
+  ctx.lineTo(frameLeft + c1W + c2W, y + row4H);
+  ctx.moveTo(frameLeft + c1W + c2W + c3W, y);
+  ctx.lineTo(frameLeft + c1W + c2W + c3W, y + row4H);
   ctx.moveTo(frameLeft, y + row4H);
   ctx.lineTo(frameLeft + frameW, y + row4H);
   ctx.stroke();
 
-  ctx.font = '800 15px "JetBrains Mono", monospace';
-  drawThermalText(ctx, 'WAREHOUSE', padX, y + 20, subTextStroke);
-  drawThermalText(ctx, 'QTY / ISI', frameLeft + col1W + 12, y + 20, subTextStroke);
-  ctx.font = '800 13.5px "JetBrains Mono", monospace';
+  const colPad = Math.round(8 * sx);
+  const lblY = y + (isLarge ? 42 : Math.round(20 * sy));
+  const valY = y + (isLarge ? 124 : Math.round(55 * sy));
+
+  ctx.font = `700 ${isLarge ? 25 : Math.round(11.5 * sy)}px ${codeFont}`;
+  drawThermalText(ctx, 'WAREHOUSE', frameLeft + colPad, lblY, subTextStroke);
+  drawThermalText(
+    ctx,
+    'STOCK CLASS',
+    frameLeft + c1W + colPad,
+    lblY,
+    subTextStroke
+  );
+  drawThermalText(
+    ctx,
+    'QTY / ISI',
+    frameLeft + c1W + c2W + colPad,
+    lblY,
+    subTextStroke
+  );
   drawThermalText(
     ctx,
     'NO DOCUMENT NUMBER',
-    frameLeft + col1W + col2W + 10,
-    y + 20,
+    frameLeft + c1W + c2W + c3W + colPad,
+    lblY,
     subTextStroke
   );
 
-  ctx.font = '900 26px "JetBrains Mono", monospace';
+  ctx.font = `700 ${isLarge ? 56 : Math.round(24 * sy)}px ${codeFont}`;
   drawThermalText(
     ctx,
-    (settings.showSupplier ? item.warehouse : '-').slice(0, 12),
-    padX,
-    y + 56,
+    (settings.showSupplier ? item.warehouse : '-').slice(0, 10),
+    frameLeft + colPad,
+    valY,
     mainTextStroke
   );
   drawThermalText(
     ctx,
-    `${item.qtyPerLabel} ${item.unit}`,
-    frameLeft + col1W + 12,
-    y + 56,
+    stockClassText.slice(0, 10),
+    frameLeft + c1W + colPad,
+    valY,
     mainTextStroke
   );
-  ctx.font = '900 22px "JetBrains Mono", monospace';
   drawThermalText(
     ctx,
-    item.lotNumber.slice(0, 16),
-    frameLeft + col1W + col2W + 10,
-    y + 55,
+    `${item.qtyPerLabel} ${item.unit}`.slice(0, 12),
+    frameLeft + c1W + c2W + colPad,
+    valY,
+    mainTextStroke
+  );
+  ctx.font = `700 ${isLarge ? 48 : Math.round(21 * sy)}px ${codeFont}`;
+  drawThermalText(
+    ctx,
+    item.lotNumber.slice(0, 18),
+    frameLeft + c1W + c2W + c3W + colPad,
+    valY,
     mainTextStroke
   );
 
   y += row4H;
 
   // 5. Bottom Barcode & QR Code Zone (Combined StockCode + Warehouse without spaces)
-  const bottomTop = y + 8;
-  const bottomAvailH = frameTop + frameH - bottomTop - 6;
+  const bottomTop = y + Math.round(10 * sy);
+  const bottomAvailH = frameTop + frameH - bottomTop - Math.round(8 * sy);
   const qrSize =
     settings.codeMode === 'QR_ONLY'
-      ? Math.min(182, Math.max(120, bottomAvailH - 4))
-      : Math.min(144, Math.max(96, bottomAvailH - 4));
+      ? Math.min(isLarge ? 300 : 182, Math.max(120, bottomAvailH - 6))
+      : Math.min(isLarge ? 245 : 144, Math.max(96, bottomAvailH - 6));
 
   if (
     settings.codeMode === 'BARCODE_AND_QR' ||
@@ -489,15 +602,16 @@ export async function downloadLabelAs300DpiPng(
     const totalModules = bits.length + quietZoneModules * 2;
     const maxBarcodeW =
       settings.codeMode === 'BARCODE_AND_QR'
-        ? frameW - 28 - qrSize - 20
-        : frameW - 28;
+        ? frameW - Math.round(28 * sx) - qrSize - Math.round(24 * sx)
+        : frameW - Math.round(28 * sx);
     const barModuleW = Math.max(2, Math.floor(maxBarcodeW / totalModules));
     const totalBarcodeW = barModuleW * totalModules;
     const startX =
       padX +
       Math.max(0, Math.floor((maxBarcodeW - totalBarcodeW) / 2)) +
       quietZoneModules * barModuleW;
-    const barcodeH = Math.max(68, bottomAvailH - 28);
+    const barcodeTextSpace = isLarge ? 56 : 28;
+    const barcodeH = Math.max(68, bottomAvailH - barcodeTextSpace);
 
     ctx.fillStyle = '#000000';
     for (let i = 0; i < bits.length; i++) {
@@ -506,13 +620,13 @@ export async function downloadLabelAs300DpiPng(
       }
     }
 
-    ctx.font = '900 22px "JetBrains Mono", monospace';
+    ctx.font = `700 ${isLarge ? 44 : 22}px ${codeFont}`;
     const bcTextW = ctx.measureText(combinedBarcode).width;
     drawThermalText(
       ctx,
       combinedBarcode,
       padX + Math.max(0, Math.floor((maxBarcodeW - bcTextW) / 2)),
-      bottomTop + barcodeH + 22,
+      bottomTop + barcodeH + (isLarge ? 46 : 22),
       subTextStroke
     );
   }
@@ -533,7 +647,7 @@ export async function downloadLabelAs300DpiPng(
       const qrX =
         settings.codeMode === 'QR_ONLY'
           ? padX
-          : frameLeft + frameW - 14 - actualQrSize;
+          : frameLeft + frameW - Math.round(14 * sx) - actualQrSize;
       const qrY =
         bottomTop + Math.max(0, Math.floor((bottomAvailH - actualQrSize) / 2));
 
@@ -555,31 +669,31 @@ export async function downloadLabelAs300DpiPng(
       }
 
       if (settings.codeMode === 'QR_ONLY') {
-        const textX = qrX + actualQrSize + 24;
+        const textX = qrX + actualQrSize + (isLarge ? 48 : 24);
         const textBaseY = qrY + Math.floor(actualQrSize / 2);
         ctx.fillStyle = '#000000';
-        ctx.font = '900 31px "JetBrains Mono", monospace';
+        ctx.font = `700 ${isLarge ? 60 : 30}px ${codeFont}`;
         drawThermalText(
           ctx,
           combinedBarcode,
           textX,
-          textBaseY - 22,
+          textBaseY - (isLarge ? 44 : 22),
           mainTextStroke
         );
 
-        ctx.font = '800 21px "JetBrains Mono", monospace';
+        ctx.font = `700 ${isLarge ? 40 : 20}px ${codeFont}`;
         drawThermalText(
           ctx,
-          `SC: ${item.stockCode || item.partNumber} · WH: ${item.warehouse}`,
+          `SC: ${scText} · WH: ${item.warehouse}`,
           textX,
-          textBaseY + 10,
+          textBaseY + (isLarge ? 16 : 10),
           subTextStroke
         );
         drawThermalText(
           ctx,
-          `RAK: ${item.rackLocation}`,
+          `CLASS: ${stockClassText} · BIN: ${item.rackLocation}`,
           textX,
-          textBaseY + 38,
+          textBaseY + (isLarge ? 70 : 38),
           subTextStroke
         );
       }
@@ -606,7 +720,7 @@ export async function downloadLabelAs300DpiPng(
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Label_AGM_${combinedBarcode}_${copyNumber}of${totalCopies}.png`;
+    a.download = `Label_AGM_${settings.widthMm}x${settings.heightMm}mm_${combinedBarcode}_${copyNumber}of${totalCopies}.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

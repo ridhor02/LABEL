@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -20,7 +20,10 @@ import {
   ActiveStaffSession,
   ADMIN_ALL_PERMISSIONS,
   buildCombinedBarcode,
+  isLargeLabelFormat,
+  LABEL_SIZE_PRESETS,
   LabelQueueItem,
+  LabelSizePresetId,
   normalizeWarehouseCode,
   PartRecord,
   RolePermissionMatrix,
@@ -107,6 +110,18 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
   // Only the 3 official warehouses: LBR1, SPT1, IDMG
   const warehouseOptions = STANDARD_WAREHOUSES;
+
+  // Non-admin can ONLY access & pick Master Parts belonging to their login warehouse; Admin can access all warehouses
+  const accessibleParts = useMemo(
+    () =>
+      isAdmin
+        ? parts
+        : parts.filter(
+            (p) =>
+              normalizeWarehouseCode(p.warehouse || p.supplier) === userWarehouse
+          ),
+    [parts, isAdmin, userWarehouse]
+  );
 
   const today = new Date().toISOString().slice(0, 10);
   const todayCompact = today.replace(/-/g, '');
@@ -210,18 +225,21 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
   }
 
   const handleAddFromMasterPart = (partId: string) => {
-    const found = parts.find((p) => p.id === partId);
+    const found = accessibleParts.find((p) => p.id === partId);
     if (!found) return;
 
     const sc = found.stockCode || found.partNumber;
-    // Non-admin automatically uses their logged-in warehouse; Admin uses part's warehouse or chosen warehouse
+    // Non-admin strictly uses their logged-in warehouse; Admin uses part's warehouse or chosen warehouse
     const wh = isAdmin
-      ? found.warehouse || found.supplier || adminDefaultWarehouse
+      ? normalizeWarehouseCode(
+          found.warehouse || found.supplier || adminDefaultWarehouse
+        )
       : userWarehouse;
 
     const newItem: LabelQueueItem = {
       queueId: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       stockCode: sc,
+      stockClass: found.stockClass || '-',
       partNumber: found.partNumber,
       partName: found.partName,
       category: 'PT Antang Gunung Meratus',
@@ -249,6 +267,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     const newItem: LabelQueueItem = {
       queueId: `q-${Date.now()}-${nextNum}`,
       stockCode: sc,
+      stockClass: 'A',
       partNumber: `PRT-2026-00${nextNum}`,
       partName: 'Komponen Sparepart Baru PT Antang Gunung Meratus',
       category: 'PT Antang Gunung Meratus',
@@ -263,6 +282,19 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       copies: 2,
     };
     setQueue((prev) => [...prev, newItem]);
+  };
+
+  const isLargeFormat = isLargeLabelFormat(settings);
+  const activeSizePreset: LabelSizePresetId = isLargeFormat ? '150x100' : '70x50';
+
+  const handleSelectSizePreset = (presetId: LabelSizePresetId) => {
+    const preset = LABEL_SIZE_PRESETS[presetId];
+    setSettings((prev) => ({
+      ...prev,
+      widthMm: preset.widthMm,
+      heightMm: preset.heightMm,
+      gapMm: preset.gapMm,
+    }));
   };
 
   const handleApplyAdminWarehouseToAll = (chosenWh: string) => {
@@ -500,16 +532,64 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Quick 2-Format Label Size Switcher (Always accessible: 70x50mm Standard vs 150x100mm Large) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-bold text-slate-900">
+            Pilih Ukuran & Format Cetak Label Thermal (2 Format Resmi):
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            Font angka <strong className="font-label-code text-slate-800">0 bulat bersih</strong> (tanpa titik/garis tengah agar tidak luntur jadi 8) + kolom <strong>Stock Class</strong> aktif di semua ukuran.
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 shrink-0">
+          {(['70x50', '150x100'] as LabelSizePresetId[]).map((presetKey) => {
+            const preset = LABEL_SIZE_PRESETS[presetKey];
+            const isActive = activeSizePreset === presetKey;
+            return (
+              <button
+                key={presetKey}
+                type="button"
+                onClick={() => handleSelectSizePreset(presetKey)}
+                className={`px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-2 border-blue-600 bg-blue-50/70 text-slate-900 shadow-xs'
+                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-900">
+                    {preset.label}
+                  </span>
+                  <span
+                    className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      isActive
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {isActive ? 'AKTIF' : preset.shortLabel}
+                  </span>
+                </div>
+                <div className="text-[10.5px] text-slate-600 mt-0.5">
+                  {preset.desc}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Thermal Calibration, Darkness / Burn Density & Gap Configuration Bar */}
       {showSettingsPanel && permissions.canChangeThermalSettings && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 pb-3 gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Pengaturan Kertas Thermal Landscape 70×50mm, Gap Sensor & Kepekatan Hitam (Anti-Kusam)
+                Pengaturan Kertas Thermal Landscape ({settings.widthMm}×{settings.heightMm}mm), Gap Sensor & Kepekatan Hitam
               </h2>
               <p className="text-xs text-slate-500">
-                Orientasi cetak diset otomatis ke Landscape (Lebar 70mm × Tinggi 50mm) agar langsung pas di dialog printer Anda.
+                Mendukung 2 format ukuran standar (70×50mm) dan besar (150×100mm dengan Stock Code & Deskripsi diperbesar).
               </p>
             </div>
             <button
@@ -599,10 +679,10 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   Default Landscape di Dialog Print (@page landscape)
                 </option>
                 <option value="LANDSCAPE_70X50_LOCKED">
-                  Kunci Ukuran Kertas Custom (70mm × 50mm Landscape)
+                  Kunci Ukuran Kertas Custom ({settings.widthMm}mm × {settings.heightMm}mm Landscape)
                 </option>
                 <option value="LANDSCAPE_ROTATE_90">
-                  Putar Label 90° Landscape (Untuk Roll Portrait 50×70mm)
+                  Putar Label 90° Landscape (Untuk Roll Portrait {settings.heightMm}×{settings.widthMm}mm)
                 </option>
               </select>
             </div>
@@ -614,14 +694,14 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               <input
                 type="number"
                 min={30}
-                max={120}
+                max={150}
                 value={settings.widthMm}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
                     widthMm: Math.max(
                       30,
-                      Math.min(120, Number(e.target.value) || 70)
+                      Math.min(150, Number(e.target.value) || 70)
                     ),
                   })
                 }
@@ -636,14 +716,14 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               <input
                 type="number"
                 min={25}
-                max={120}
+                max={150}
                 value={settings.heightMm}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
                     heightMm: Math.max(
                       25,
-                      Math.min(120, Number(e.target.value) || 50)
+                      Math.min(150, Number(e.target.value) || 50)
                     ),
                   })
                 }
@@ -884,7 +964,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                         e.preventDefault();
                         const q = partSearchFilter.trim().toLowerCase();
                         if (!q) return;
-                        const match = parts.find(
+                        const match = accessibleParts.find(
                           (p) =>
                             (p.stockCode || '').toLowerCase().includes(q) ||
                             p.partNumber.toLowerCase().includes(q) ||
@@ -893,10 +973,25 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                         if (match) {
                           handleAddFromMasterPart(match.id);
                           setPartSearchFilter('');
+                        } else if (!isAdmin) {
+                          const existsInOtherWh = parts.some(
+                            (p) =>
+                              (p.stockCode || '').toLowerCase().includes(q) ||
+                              p.partNumber.toLowerCase().includes(q)
+                          );
+                          if (existsInOtherWh) {
+                            setBannerMessage(
+                              `Part "${partSearchFilter.trim()}" terdaftar di warehouse lain. Akun ${userWarehouse} hanya dapat memilih Master Part milik Warehouse ${userWarehouse} (kecuali Admin).`
+                            );
+                          }
                         }
                       }
                     }}
-                    placeholder={`Cari dari ${parts.length.toLocaleString('id-ID')} Part (Enter = Tambah)...`}
+                    placeholder={
+                      isAdmin
+                        ? `Cari dari ${accessibleParts.length.toLocaleString('id-ID')} Part Semua WH (Enter = Tambah)...`
+                        : `Cari dari ${accessibleParts.length.toLocaleString('id-ID')} Part ${userWarehouse} (Enter = Tambah)...`
+                    }
                     className="w-full min-w-0 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
                   />
                 </div>
@@ -912,19 +1007,21 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                     className="w-full min-w-0 max-w-full truncate px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-slate-900"
                   >
                     <option value="">
-                      + Pilih & Tambah Item dari Master Part ({parts.length.toLocaleString('id-ID')} part tersedia)...
+                      {isAdmin
+                        ? `+ Pilih & Tambah Item dari Master Part (${accessibleParts.length.toLocaleString('id-ID')} part semua warehouse)...`
+                        : `+ Pilih & Tambah Item dari Master Part ${userWarehouse} (${accessibleParts.length.toLocaleString('id-ID')} part tersedia)...`}
                     </option>
                     {(() => {
                       const q = partSearchFilter.trim().toLowerCase();
                       const filtered = q
-                        ? parts.filter(
+                        ? accessibleParts.filter(
                             (p) =>
                               (p.stockCode || '').toLowerCase().includes(q) ||
                               p.partNumber.toLowerCase().includes(q) ||
                               p.partName.toLowerCase().includes(q) ||
                               p.rackLocation.toLowerCase().includes(q)
                           )
-                        : parts;
+                        : accessibleParts;
                       return filtered.slice(0, 300).map((p) => {
                         const shortName =
                           p.partName.length > 48
@@ -943,7 +1040,9 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px] text-slate-500">
-                  Ketik Stock Code / Part Number lalu tekan <strong>Enter</strong>, atau pilih dari dropdown maupun tambah manual:
+                  {isAdmin
+                    ? 'Mode Admin: dapat memilih Master Part dari seluruh warehouse (LBR1, SPT1, IDMG). Ketik lalu tekan Enter atau pilih dari dropdown:'
+                    : `Hanya Master Part milik Warehouse ${userWarehouse} yang tersedia untuk dipilih. Ketik lalu tekan Enter atau pilih dari dropdown:`}
                 </span>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1140,8 +1239,8 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                         />
                       </div>
 
-                      {/* Row 3: Warehouse, Lokasi Rak, Qty/Isi, Satuan, No. Lot, Tanggal */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-[11px]">
+                      {/* Row 3: Warehouse, Stock Class, Lokasi Rak, Qty/Isi, Satuan, No Document Number, Tanggal */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-[11px]">
                         <div>
                           <label className="block font-semibold text-slate-700 mb-0.5">
                             {isAdmin ? 'Pilih Warehouse *' : 'Warehouse (Sesuai Login)'}
@@ -1173,6 +1272,24 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                               <Lock className="w-3 h-3 text-amber-700 shrink-0" />
                             </div>
                           )}
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-0.5">
+                            Stock Class *
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={item.stockClass || ''}
+                            onChange={(e) =>
+                              updateQueueItem(item.queueId, {
+                                stockClass: e.target.value.toUpperCase(),
+                              })
+                            }
+                            placeholder="Misal: A / B / C / S"
+                            className="w-full px-2.5 py-1.5 font-mono font-bold bg-white border border-slate-300 rounded-md"
+                          />
                         </div>
 
                         <div>
@@ -1228,7 +1345,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                           />
                         </div>
 
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-slate-500 mb-0.5">
                             No Document Number
                           </label>
@@ -1347,7 +1464,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
           {expandedStickers.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-400">
-              Tambahkan item di sebelah kiri untuk melihat pratinjau roll thermal 70x50mm.
+              Tambahkan item di sebelah kiri untuk melihat pratinjau roll thermal {settings.widthMm}×{settings.heightMm}mm.
             </div>
           ) : (
             <div className="max-h-[680px] w-full overflow-y-auto overflow-x-auto pr-1 flex flex-col items-center">
@@ -1363,66 +1480,87 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               >
                 {/* Top Roll Feed Direction Header */}
                 <div className="w-full text-center font-mono text-[9px] text-sky-800 pb-1.5 border-b border-dashed border-sky-300 mb-2">
-                  ▲ ARAH KELUAR KERTAS PRINTER THERMAL ({settings.widthMm}mm) ▲
+                  ▲ ARAH KELUAR KERTAS PRINTER THERMAL ({settings.widthMm}×{settings.heightMm}mm{isLargeFormat ? ' · SKALA PRATINJAU 60%' : ''}) ▲
                 </div>
 
-                {expandedStickers.slice(0, 20).map((entry, idx) => (
-                  <React.Fragment
-                    key={`${entry.item.queueId}-${entry.copyNumber}`}
-                  >
-                    {/* Die-cut Thermal Sticker + Non-overlapping Action Bar */}
-                    <div className="flex flex-col items-center">
-                      <div className="rounded-[5px] shadow-xs overflow-hidden bg-white">
-                        <ThermalLabel70x50
-                          item={entry.item}
-                          settings={settings}
-                          copyNumber={entry.copyNumber}
-                          totalCopies={entry.totalCopies}
-                        />
-                      </div>
-                      <div className="w-full flex items-center justify-between px-1 pt-1">
-                        <span className="text-[10px] font-mono font-semibold text-sky-900">
-                          Keping #{idx + 1} ({entry.item.stockCode || entry.item.partNumber})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            downloadLabelAs300DpiPng(
-                              entry.item,
-                              settings,
-                              entry.copyNumber,
-                              entry.totalCopies,
-                              activeTrxCode
-                            )
-                          }
-                          className="bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-medium px-2 py-0.5 rounded inline-flex items-center gap-1 transition-colors cursor-pointer"
-                          title="Download Label Ini (PNG 300 DPI Hitam Pekat)"
+                {expandedStickers.slice(0, 20).map((entry, idx) => {
+                  const previewScale = isLargeFormat ? 0.58 : 1;
+                  return (
+                    <React.Fragment
+                      key={`${entry.item.queueId}-${entry.copyNumber}`}
+                    >
+                      {/* Die-cut Thermal Sticker + Non-overlapping Action Bar */}
+                      <div className="flex flex-col items-center">
+                        <div
+                          style={{
+                            width: `${settings.widthMm * previewScale}mm`,
+                            height: `${settings.heightMm * previewScale}mm`,
+                          }}
+                          className="rounded-[5px] shadow-xs overflow-hidden bg-white relative"
                         >
-                          <ImageIcon className="w-3 h-3" />
-                          PNG 300 DPI
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Physical Gap Pitch Visualizer between labels on the roll */}
-                    {idx < Math.min(expandedStickers.length, 20) - 1 && (
-                      <div
-                        style={{
-                          height: `${Math.max(14, settings.gapMm * 4.5)}px`,
-                        }}
-                        className="w-full flex items-center justify-between px-1 my-0.5 relative"
-                      >
-                        <div className="w-2 h-1.5 bg-sky-300/80 rounded-r-xs" />
-                        <div className="flex-1 border-t border-dashed border-sky-400 mx-1 flex items-center justify-center">
-                          <span className="bg-sky-100 px-1.5 text-[9px] font-mono font-semibold text-sky-700 -mt-2 tabular-nums">
-                            GAP {settings.gapMm} mm
-                          </span>
+                          <div
+                            style={{
+                              width: `${settings.widthMm}mm`,
+                              height: `${settings.heightMm}mm`,
+                              transform:
+                                previewScale !== 1
+                                  ? `scale(${previewScale})`
+                                  : undefined,
+                              transformOrigin: 'top left',
+                            }}
+                          >
+                            <ThermalLabel70x50
+                              item={entry.item}
+                              settings={settings}
+                              copyNumber={entry.copyNumber}
+                              totalCopies={entry.totalCopies}
+                            />
+                          </div>
                         </div>
-                        <div className="w-2 h-1.5 bg-sky-300/80 rounded-l-xs" />
+                        <div className="w-full flex items-center justify-between px-1 pt-1">
+                          <span className="text-[10px] font-mono font-semibold text-sky-900">
+                            Keping #{idx + 1} ({entry.item.stockCode || entry.item.partNumber})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadLabelAs300DpiPng(
+                                entry.item,
+                                settings,
+                                entry.copyNumber,
+                                entry.totalCopies,
+                                activeTrxCode
+                              )
+                            }
+                            className="bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-medium px-2 py-0.5 rounded inline-flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Download Label Ini (PNG 300 DPI Hitam Pekat)"
+                          >
+                            <ImageIcon className="w-3 h-3" />
+                            PNG 300 DPI
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </React.Fragment>
-                ))}
+
+                      {/* Physical Gap Pitch Visualizer between labels on the roll */}
+                      {idx < Math.min(expandedStickers.length, 20) - 1 && (
+                        <div
+                          style={{
+                            height: `${Math.max(14, settings.gapMm * 4.5)}px`,
+                          }}
+                          className="w-full flex items-center justify-between px-1 my-0.5 relative"
+                        >
+                          <div className="w-2 h-1.5 bg-sky-300/80 rounded-r-xs" />
+                          <div className="flex-1 border-t border-dashed border-sky-400 mx-1 flex items-center justify-center">
+                            <span className="bg-sky-100 px-1.5 text-[9px] font-mono font-semibold text-sky-700 -mt-2 tabular-nums">
+                              GAP {settings.gapMm} mm
+                            </span>
+                          </div>
+                          <div className="w-2 h-1.5 bg-sky-300/80 rounded-l-xs" />
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
 
                 {expandedStickers.length > 20 && (
                   <div className="mt-3 text-[11px] font-mono text-sky-900 bg-white/80 px-3 py-1.5 rounded-md">
@@ -1499,7 +1637,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                 <div>
                   <FileCode2 className="w-5 h-5 text-slate-800 mb-2" />
                   <div className="font-bold text-slate-900">
-                    2. File Siap-Cetak 70×50mm (.HTML)
+                    2. File Siap-Cetak {settings.widthMm}×{settings.heightMm}mm (.HTML)
                   </div>
                   <p className="text-[11px] text-slate-600 mt-1">
                     Jika dialog cetak diblokir oleh preview browser, unduh & buka file ini untuk langsung otomatis Ctrl+P.
@@ -1521,7 +1659,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                     3. Gambar Label 300 DPI (.PNG)
                   </div>
                   <p className="text-[11px] text-slate-600 mt-1">
-                    Resolusi tajam 827×591 px hitam pekat untuk aplikasi printer thermal Bluetooth / HP / RawBT.
+                    Resolusi tajam {Math.round((settings.widthMm * 300) / 25.4)}×{Math.round((settings.heightMm * 300) / 25.4)} px hitam pekat untuk aplikasi printer thermal Bluetooth / HP / RawBT.
                   </p>
                 </div>
                 <span className="mt-3 inline-block font-semibold text-emerald-700 underline">
@@ -1535,19 +1673,36 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
               <div className="text-[11px] font-mono text-slate-600">
                 Pratinjau Keping Label ({totalStickerCopies} Halaman Landscape @ {settings.widthMm}×{settings.heightMm}mm):
               </div>
-              {expandedStickers.map((entry) => (
-                <div
-                  key={`modal-preview-${entry.item.queueId}-${entry.copyNumber}`}
-                  className="bg-white shadow-sm rounded-[4px] overflow-hidden"
-                >
-                  <ThermalLabel70x50
-                    item={entry.item}
-                    settings={settings}
-                    copyNumber={entry.copyNumber}
-                    totalCopies={entry.totalCopies}
-                  />
-                </div>
-              ))}
+              {expandedStickers.map((entry) => {
+                const modalScale = isLargeFormat ? 0.72 : 1;
+                return (
+                  <div
+                    key={`modal-preview-${entry.item.queueId}-${entry.copyNumber}`}
+                    style={{
+                      width: `${settings.widthMm * modalScale}mm`,
+                      height: `${settings.heightMm * modalScale}mm`,
+                    }}
+                    className="bg-white shadow-sm rounded-[4px] overflow-hidden shrink-0"
+                  >
+                    <div
+                      style={{
+                        width: `${settings.widthMm}mm`,
+                        height: `${settings.heightMm}mm`,
+                        transform:
+                          modalScale !== 1 ? `scale(${modalScale})` : undefined,
+                        transformOrigin: 'top left',
+                      }}
+                    >
+                      <ThermalLabel70x50
+                        item={entry.item}
+                        settings={settings}
+                        copyNumber={entry.copyNumber}
+                        totalCopies={entry.totalCopies}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">

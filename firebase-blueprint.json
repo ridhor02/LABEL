@@ -11,6 +11,12 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "stockClass": {
+          "type": "string",
+          "description": "Klasifikasi Stock Class barang (misal: A, B, C, S, FAST, CRITICAL).",
+          "minLength": 1,
+          "maxLength": 40
+        },
         "partNumber": {
           "type": "string",
           "description": "Kode unik Part / Part Number barang.",
@@ -98,7 +104,7 @@
     },
     "LabelTransaction": {
       "title": "LabelTransaction",
-      "description": "Riwayat transaksi pencetakan batch label thermal 70x50mm.",
+      "description": "Riwayat transaksi pencetakan batch label thermal 70x50mm dan 150x100mm.",
       "type": "object",
       "properties": {
         "transactionCode": {
@@ -134,11 +140,11 @@
         },
         "labelWidthMm": {
           "type": "integer",
-          "description": "Lebar label thermal dalam milimeter (default 70)."
+          "description": "Lebar label thermal dalam milimeter (70 atau 150)."
         },
         "labelHeightMm": {
           "type": "integer",
-          "description": "Tinggi label thermal dalam milimeter (default 50)."
+          "description": "Tinggi label thermal dalam milimeter (50 atau 100)."
         },
         "gapMm": {
           "type": "integer",
@@ -156,9 +162,27 @@
           "minLength": 1,
           "maxLength": 160
         },
+        "stockClass": {
+          "type": "string",
+          "description": "Klasifikasi Stock Class item utama dalam transaksi.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "warehouse": {
+          "type": "string",
+          "description": "Kode Warehouse utama tempat transaksi label dicetak (LBR1, SPT1, IDMG).",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "itemsPayload": {
+          "type": "string",
+          "description": "Daftar lengkap item dalam transaksi berformat JSON ringkas untuk fitur pilih item cetak ulang.",
+          "minLength": 2,
+          "maxLength": 60000
+        },
         "lotNumber": {
           "type": "string",
-          "description": "Nomor Lot atau Batch.",
+          "description": "No Document Number.",
           "minLength": 1,
           "maxLength": 60
         },

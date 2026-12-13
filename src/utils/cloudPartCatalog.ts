@@ -16,7 +16,7 @@ export const SHARED_CATALOG_META_DOC_ID = 'shared_catalog';
 export const CLOUD_CATALOG_VERSION_STORAGE_KEY = 'AGM_CLOUD_CATALOG_VERSION';
 
 // Compact tuple format to keep 35,000+ Master Parts in ~30 Firestore documents
-// [stockCode, partNumber, partName, warehouse, rackLocation, standardPack, unit]
+// [stockCode, partNumber, partName, warehouse, rackLocation, standardPack, unit, stockClass]
 type CompactPartTuple = [
   string,
   string,
@@ -24,7 +24,8 @@ type CompactPartTuple = [
   string,
   string,
   number,
-  string
+  string,
+  string?
 ];
 
 export interface BuiltPartChunk {
@@ -71,10 +72,11 @@ export function buildCompactPartChunks(parts: PartRecord[]): BuiltPartChunk[] {
     const rack = (p.rackLocation || 'RAK-A01').slice(0, 40);
     const pack = Math.min(1000000, Math.max(1, Math.round(Number(p.standardPack) || 1)));
     const unit = (p.unit || 'PCS').slice(0, 20);
+    const sClass = (p.stockClass || '-').trim().toUpperCase().slice(0, 40) || '-';
 
-    const tuple: CompactPartTuple = [sc, pn, name, wh, rack, pack, unit];
+    const tuple: CompactPartTuple = [sc, pn, name, wh, rack, pack, unit, sClass];
     const approxTupleLen =
-      sc.length + pn.length + name.length + wh.length + rack.length + unit.length + 32;
+      sc.length + pn.length + name.length + wh.length + rack.length + unit.length + sClass.length + 36;
 
     if (
       currentTuples.length >= MAX_ITEMS_PER_CHUNK ||
@@ -112,10 +114,15 @@ export function unpackPartChunks(
         const rackLocation = String(row[4] || 'RAK-A01');
         const standardPack = Math.max(1, Math.round(Number(row[5]) || 1));
         const unit = String(row[6] || 'PCS');
+        const stockClass =
+          row.length >= 8 && row[7] !== undefined && String(row[7]).trim()
+            ? String(row[7]).trim().toUpperCase().slice(0, 40)
+            : '-';
 
         result.push({
           id: `cat_${ch.chunkIndex}_${idx}`,
           stockCode,
+          stockClass,
           partNumber,
           partName,
           category: 'PT Antang Gunung Meratus',

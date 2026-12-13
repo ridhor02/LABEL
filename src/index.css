@@ -9,13 +9,27 @@
   }
 
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', monospace;
-    font-variant-numeric: tabular-nums;
+    font-family: 'Montserrat', 'Plus Jakarta Sans', 'Arial', 'Helvetica Neue', sans-serif;
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Clean geometric round hollow '0' (no dot, no slash) so thermal ink never bleeds '0' into '8' */
+.font-label-code {
+  font-family: 'Montserrat', 'Plus Jakarta Sans', 'Arial', 'Helvetica Neue', sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
+}
+
+.font-label-desc {
+  font-family: 'Plus Jakarta Sans', 'Montserrat', 'Arial', 'Helvetica Neue', sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
 }
 
 .print-only-sheet {

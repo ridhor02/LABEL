@@ -9,6 +9,7 @@ import {
 export const DEMO_MASTER_PARTS: PartInput[] = [
   {
     stockCode: 'SC-1002458',
+    stockClass: 'A',
     partNumber: 'BRG-SKF-6204-2Z',
     partName:
       'Deep Groove Ball Bearing SKF 6204-2Z/C3 High Temp Heavy Duty Conveyor Idler Roller',
@@ -21,6 +22,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
   {
     stockCode: 'SC-1003891',
+    stockClass: 'S',
     partName:
       'Filter Element Hydraulic Return Line Komatsu HD785-7 High Pressure Assembly',
     partNumber: 'FLT-KMT-07063-51210',
@@ -33,6 +35,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
   {
     stockCode: 'SC-1005120',
+    stockClass: 'B',
     partNumber: 'BLT-HEX-M16X65-10.9',
     partName:
       'Hexagon High Tensile Structural Bolt M16 x 65mm Grade 10.9 With Heavy Hex Nut & Washer',
@@ -45,6 +48,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
   {
     stockCode: 'SC-1006412',
+    stockClass: 'A',
     partNumber: 'SL-NOK-TC-355510',
     partName:
       'Oil Seal Double Lip Fluoroelastomer Viton 35x55x10mm Gearbox Shaft Seal',
@@ -57,6 +61,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
   {
     stockCode: 'SC-1007905',
+    stockClass: 'C',
     partNumber: 'VLV-SMC-SY5120-5L',
     partName: 'Solenoid Valve 5 Port 24VDC Pneumatic Directional Control Manifold',
     category: 'PT Antang Gunung Meratus',
@@ -68,6 +73,7 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
   {
     stockCode: 'SC-1008234',
+    stockClass: 'B',
     partNumber: 'CBL-NYYHY-4X2.5-BLK',
     partName:
       'Heavy Duty Flexible Mining Control Cable 4x2.5mm2 Pure Copper Flame Retardant',
@@ -316,6 +322,21 @@ export async function parseMasterPartFile(file: File): Promise<PartInput[]> {
           'Supplier',
         ]) || sheetWarehouseHint;
 
+      const stockClass =
+        findColumnValue(row, [
+          'stockClass',
+          'Stock Class',
+          'Stock_Class',
+          'Class',
+          'Kelas Stok',
+          'Kelas Stock',
+          'Kelas',
+          'ABC Class',
+          'ABC',
+          'STK CLASS',
+          'SCLASS',
+        ]) || '-';
+
       const effectiveStockCode =
         stockCode || partNumber || `SC-${String(parsedParts.length + 1).padStart(4, '0')}`;
       const effectivePartNumber = partNumber || effectiveStockCode;
@@ -323,6 +344,7 @@ export async function parseMasterPartFile(file: File): Promise<PartInput[]> {
       parsedParts.push(
         sanitizePartInput({
           stockCode: effectiveStockCode,
+          stockClass,
           partNumber: effectivePartNumber,
           partName: partName || effectivePartNumber,
           category: 'PT Antang Gunung Meratus',
@@ -446,12 +468,26 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
         ? 'INSPECTED'
         : 'PASSED';
 
+    const stockClass =
+      findColumnValue(row, [
+        'stockClass',
+        'Stock Class',
+        'Stock_Class',
+        'Class',
+        'Kelas Stok',
+        'Kelas Stock',
+        'Kelas',
+        'ABC Class',
+        'ABC',
+      ]) || '-';
+
     const effectiveStockCode =
       stockCode || partNumber || `SC-${String(i + 1).padStart(4, '0')}`;
     const effectivePartNumber = partNumber || effectiveStockCode;
 
     const cleanPart = sanitizePartInput({
       stockCode: effectiveStockCode,
+      stockClass,
       partNumber: effectivePartNumber,
       partName: partName || 'Komponen Gudang AGM',
       category: 'PT Antang Gunung Meratus',
@@ -466,6 +502,7 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
     items.push({
       queueId: `q-${Date.now()}-${i}`,
       stockCode: cleanPart.stockCode,
+      stockClass: cleanPart.stockClass,
       partNumber: cleanPart.partNumber,
       partName: cleanPart.partName,
       category: 'PT Antang Gunung Meratus',
@@ -490,6 +527,7 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
 export function downloadMasterPartTemplate() {
   const sampleRows = DEMO_MASTER_PARTS.map((p) => ({
     'Stock Code': p.stockCode,
+    'Stock Class': p.stockClass || '-',
     'Part Number': p.partNumber,
     'Nama Barang': p.partName,
     'Warehouse': p.warehouse,
@@ -505,7 +543,7 @@ export function downloadMasterPartTemplate() {
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Master_Part_AGM');
-  XLSX.writeFile(workbook, 'Template_Master_Part_AGM_70x50.xlsx');
+  XLSX.writeFile(workbook, 'Template_Master_Part_AGM.xlsx');
 }
 
 /**
@@ -515,6 +553,7 @@ export function downloadPrintQueueTemplate() {
   const today = new Date().toISOString().slice(0, 10);
   const sampleRows = DEMO_MASTER_PARTS.slice(0, 4).map((p, idx) => ({
     'Stock Code': p.stockCode,
+    'Stock Class': p.stockClass || '-',
     'Part Number': p.partNumber,
     'Nama Barang': p.partName,
     'Warehouse': p.warehouse,
@@ -530,5 +569,5 @@ export function downloadPrintQueueTemplate() {
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Antrean_Cetak_AGM');
-  XLSX.writeFile(workbook, 'Template_Antrean_Cetak_AGM_70x50.xlsx');
+  XLSX.writeFile(workbook, 'Template_Antrean_Cetak_AGM.xlsx');
 }

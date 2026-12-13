@@ -16,6 +16,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { KeyRound, LogOut, Printer, Shield, ShieldCheck } from 'lucide-react';
 import {
@@ -32,17 +33,21 @@ import {
   buildCombinedBarcode,
   DEFAULT_STAFF_ACCOUNTS,
   DEFAULT_STOREMAN_PERMISSIONS,
+  extractTransactionWarehouse,
   LabelQueueItem,
   LabelTransactionRecord,
   normalizeWarehouseCode,
   PartInput,
   PartRecord,
+  resolveTransactionItems,
   RolePermissionMatrix,
   sanitizePartInput,
+  serializeTransactionItems,
   StaffAccountInput,
   StaffAccountRecord,
   STANDARD_WAREHOUSES,
   ThermalLabelSettings,
+  TransactionItemSnapshot,
   TransactionType,
   UserRole,
 } from './types';
@@ -100,6 +105,7 @@ export function AppContent() {
             const sc = p.stockCode || p.partNumber;
             return {
               ...p,
+              stockClass: p.stockClass || '-',
               warehouse: wh,
               supplier: wh,
               barcodeValue: buildCombinedBarcode(sc, wh),
@@ -143,6 +149,7 @@ export function AppContent() {
             const sc = p.stockCode || p.partNumber;
             return {
               ...p,
+              stockClass: p.stockClass || '-',
               warehouse: wh,
               supplier: wh,
               barcodeValue: buildCombinedBarcode(sc, wh),
@@ -536,6 +543,7 @@ export function AppContent() {
                   return {
                     id: docSnap.id,
                     stockCode,
+                    stockClass: String(data.stockClass || '-'),
                     partNumber: String(data.partNumber || stockCode),
                     partName: String(data.partName || ''),
                     category: String(data.category || 'PT Antang Gunung Meratus'),
@@ -602,6 +610,19 @@ export function AppContent() {
             gapMm: Number(data.gapMm || 3),
             primaryPartNumber: String(data.primaryPartNumber || ''),
             primaryPartName: String(data.primaryPartName || ''),
+            stockClass: String(data.stockClass || '-'),
+            warehouse: extractTransactionWarehouse({
+              warehouse: data.warehouse ? String(data.warehouse) : undefined,
+              itemsSummary: String(data.itemsSummary || ''),
+              itemsPayload:
+                typeof data.itemsPayload === 'string'
+                  ? data.itemsPayload
+                  : undefined,
+            }),
+            itemsPayload:
+              typeof data.itemsPayload === 'string'
+                ? data.itemsPayload
+                : undefined,
             lotNumber: String(data.lotNumber || ''),
             qtyPerLabel: Number(data.qtyPerLabel || 1),
             unit: String(data.unit || 'PCS'),
@@ -733,13 +754,23 @@ export function AppContent() {
   // Send selected Master Parts into the 70x50mm Batch Print Queue
   const handleAddPartsToPrintQueue = (selectedParts: PartRecord[]) => {
     const isAdmin = activeSession.role === 'ADMIN';
-    const newItems: LabelQueueItem[] = selectedParts.map((part, i) => {
+    const userWh = normalizeWarehouseCode(activeSession.warehouseAssigned);
+    const allowedParts = isAdmin
+      ? selectedParts
+      : selectedParts.filter(
+          (part) =>
+            normalizeWarehouseCode(part.warehouse || part.supplier) === userWh
+        );
+    if (allowedParts.length === 0) return;
+
+    const newItems: LabelQueueItem[] = allowedParts.map((part, i) => {
       const effectiveWh = isAdmin
         ? normalizeWarehouseCode(part.warehouse || part.supplier)
-        : normalizeWarehouseCode(activeSession.warehouseAssigned);
+        : userWh;
       return {
         queueId: `q-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
         stockCode: part.stockCode || part.partNumber,
+        stockClass: part.stockClass || '-',
         partNumber: part.partNumber,
         partName: part.partName,
         category: part.category,
@@ -819,6 +850,11 @@ export function AppContent() {
         .slice(0, BLUEPRINT_CONSTRAINTS.TRANSACTION.REFERENCE_MAX) ||
       `PO-${today.replace(/-/g, '')}-001`;
 
+    const trxWarehouse = normalizeWarehouseCode(
+      first.warehouse || activeSession.warehouseAssigned
+    );
+    const itemsPayload = serializeTransactionItems(queue);
+
     const localTrx: LabelTransactionRecord = {
       id: docId,
       transactionCode: trxCode,
@@ -838,6 +874,13 @@ export function AppContent() {
         (first.partName || 'Komponen')
           .trim()
           .slice(0, BLUEPRINT_CONSTRAINTS.PART.PART_NAME_MAX) || 'Komponen',
+      stockClass:
+        (first.stockClass || '-')
+          .trim()
+          .toUpperCase()
+          .slice(0, BLUEPRINT_CONSTRAINTS.PART.STOCK_CLASS_MAX) || '-',
+      warehouse: trxWarehouse,
+      itemsPayload,
       lotNumber:
         (first.lotNumber || 'DOC-01')
           .trim()
@@ -884,6 +927,9 @@ export function AppContent() {
         gapMm: localTrx.gapMm,
         primaryPartNumber: localTrx.primaryPartNumber,
         primaryPartName: localTrx.primaryPartName,
+        stockClass: localTrx.stockClass || '-',
+        warehouse: localTrx.warehouse || trxWarehouse,
+        itemsPayload: localTrx.itemsPayload || itemsPayload,
         lotNumber: localTrx.lotNumber,
         qtyPerLabel: localTrx.qtyPerLabel,
         unit: localTrx.unit,
@@ -900,61 +946,56 @@ export function AppContent() {
     return trxCode;
   };
 
-  // Reprint from Transaction History
-  const handleReprintTransaction = (trx: LabelTransactionRecord) => {
-    const matchedItems: LabelQueueItem[] = [];
+  // Reprint selected items (or all items if omitted) from Transaction History
+  const handleReprintTransaction = (
+    trx: LabelTransactionRecord,
+    selectedItems?: TransactionItemSnapshot[]
+  ) => {
+    const isAdmin = activeSession.role === 'ADMIN';
+    const userWarehouse = normalizeWarehouseCode(activeSession.warehouseAssigned);
+    const trxWarehouse = extractTransactionWarehouse(trx);
+    const sourceItems =
+      selectedItems && selectedItems.length > 0
+        ? selectedItems
+        : resolveTransactionItems(trx, parts);
 
-    for (let i = 0; i < trx.partNumbers.length; i++) {
-      const pNo = trx.partNumbers[i];
+    const matchedItems: LabelQueueItem[] = sourceItems.map((snap, idx) => {
       const masterMatch = parts.find(
         (p) =>
-          p.partNumber.toLowerCase() === pNo.toLowerCase() ||
-          p.stockCode.toLowerCase() === pNo.toLowerCase()
+          p.stockCode.toLowerCase() === snap.stockCode.toLowerCase() ||
+          p.partNumber.toLowerCase() === snap.partNumber.toLowerCase()
       );
-      if (masterMatch) {
-        matchedItems.push({
-          queueId: `reprint-${Date.now()}-${i}`,
-          stockCode: masterMatch.stockCode,
-          partNumber: masterMatch.partNumber,
-          partName: masterMatch.partName,
-          category: masterMatch.category,
-          unit: masterMatch.unit,
-          qtyPerLabel: masterMatch.standardPack,
-          lotNumber: trx.lotNumber,
-          rackLocation: masterMatch.rackLocation,
-          warehouse: masterMatch.warehouse,
-          barcodeValue: buildCombinedBarcode(
-            masterMatch.stockCode,
-            masterMatch.warehouse
-          ),
-          prodDate: today,
-          qcStatus: 'PASSED',
-          copies: Math.max(
-            1,
-            Math.round(trx.totalLabelsPrinted / Math.max(1, trx.partNumbers.length))
-          ),
-        });
-      }
-    }
+      const effectiveWh = isAdmin
+        ? normalizeWarehouseCode(snap.warehouse || trxWarehouse)
+        : userWarehouse;
 
-    if (matchedItems.length === 0) {
-      matchedItems.push({
-        queueId: `reprint-${Date.now()}-primary`,
-        stockCode: trx.primaryPartNumber,
-        partNumber: trx.primaryPartNumber,
-        partName: trx.primaryPartName,
-        category: 'Mechanical',
-        unit: trx.unit,
-        qtyPerLabel: trx.qtyPerLabel,
-        lotNumber: trx.lotNumber,
-        rackLocation: trx.rackLocation,
-        warehouse: 'LBR1',
-        barcodeValue: buildCombinedBarcode(trx.primaryPartNumber, 'LBR1'),
+      return {
+        queueId: `reprint-${Date.now()}-${idx}-${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
+        stockCode: snap.stockCode || masterMatch?.stockCode || trx.primaryPartNumber,
+        stockClass:
+          (snap.stockClass && snap.stockClass !== '-'
+            ? snap.stockClass
+            : masterMatch?.stockClass || trx.stockClass || '-'
+          ).toUpperCase(),
+        partNumber: snap.partNumber || masterMatch?.partNumber || snap.stockCode,
+        partName: snap.partName || masterMatch?.partName || trx.primaryPartName,
+        category: masterMatch?.category || 'PT Antang Gunung Meratus',
+        unit: (snap.unit || masterMatch?.unit || trx.unit || 'PCS').toUpperCase(),
+        qtyPerLabel: Math.max(1, Math.round(snap.qtyPerLabel || trx.qtyPerLabel || 1)),
+        lotNumber: snap.lotNumber || trx.lotNumber || 'DOC-01',
+        rackLocation: snap.rackLocation || masterMatch?.rackLocation || trx.rackLocation || 'RAK-A01',
+        warehouse: effectiveWh,
+        barcodeValue: buildCombinedBarcode(
+          snap.stockCode || snap.partNumber || trx.primaryPartNumber,
+          effectiveWh
+        ),
         prodDate: today,
-        qcStatus: 'PASSED',
-        copies: Math.min(100, Math.max(1, trx.totalLabelsPrinted)),
-      });
-    }
+        qcStatus: snap.qcStatus || 'PASSED',
+        copies: Math.min(100, Math.max(1, Math.round(snap.copies || 1))),
+      };
+    });
 
     setSettings((prev) => ({
       ...prev,
@@ -972,6 +1013,84 @@ export function AppContent() {
       await deleteDoc(doc(db, 'label_transactions', id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  };
+
+  // Bulk Reset Label Transactions (scoped to a specific warehouse or ALL for Admin) using batched Firestore deletes
+  const handleResetTransactions = async (
+    targetWarehouse: string | 'ALL'
+  ): Promise<number> => {
+    const isAdmin = activeSession.role === 'ADMIN';
+    const userWh = normalizeWarehouseCode(activeSession.warehouseAssigned);
+    const effectiveTarget = isAdmin
+      ? targetWarehouse === 'ALL'
+        ? 'ALL'
+        : normalizeWarehouseCode(targetWarehouse)
+      : userWh;
+
+    const path = 'label_transactions';
+    let totalDeleted = 0;
+
+    try {
+      // Collect matching IDs from live state first
+      const idsToDelete = new Set<string>(
+        transactions
+          .filter(
+            (t) =>
+              effectiveTarget === 'ALL' ||
+              extractTransactionWarehouse(t) === effectiveTarget
+          )
+          .map((t) => t.id)
+      );
+
+      // Also scan Firestore (bounded batches) to clean up any older records beyond the 150 live listener limit
+      const snap = await getDocs(query(collection(db, path), limit(450)));
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const docWh = extractTransactionWarehouse({
+          warehouse: data.warehouse ? String(data.warehouse) : undefined,
+          itemsSummary: String(data.itemsSummary || ''),
+          itemsPayload:
+            typeof data.itemsPayload === 'string'
+              ? data.itemsPayload
+              : undefined,
+        });
+        if (effectiveTarget === 'ALL' || docWh === effectiveTarget) {
+          idsToDelete.add(d.id);
+        }
+      });
+
+      const idList = Array.from(idsToDelete);
+      if (idList.length === 0) return 0;
+
+      // Commit in Firestore writeBatch chunks (<= 400 ops per batch)
+      const BATCH_SIZE = 400;
+      for (let i = 0; i < idList.length; i += BATCH_SIZE) {
+        const chunk = idList.slice(i, i + BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((docId) => {
+          batch.delete(doc(db, path, docId));
+        });
+        await batch.commit();
+        totalDeleted += chunk.length;
+      }
+
+      // Immediately sync local state & localStorage cache
+      setTransactions((prev) => {
+        const deletedSet = new Set(idList);
+        const remaining = prev.filter((t) => !deletedSet.has(t.id));
+        try {
+          localStorage.setItem('AGM_LOCAL_TRX_CACHE', JSON.stringify(remaining));
+        } catch {
+          // Ignore quota error
+        }
+        return remaining;
+      });
+
+      return totalDeleted;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+      return totalDeleted;
     }
   };
 
@@ -1771,10 +1890,10 @@ export function AppContent() {
             >
               <option value="LANDSCAPE_AUTO">Orientasi: Landscape Default</option>
               <option value="LANDSCAPE_70X50_LOCKED">
-                Ukuran: Kunci 70×50mm Landscape
+                Ukuran: Kunci {settings.widthMm}×{settings.heightMm}mm Landscape
               </option>
               <option value="LANDSCAPE_ROTATE_90">
-                Putar 90° (Untuk Roll Portrait 50×70mm)
+                Putar 90° (Untuk Roll Portrait {settings.heightMm}×{settings.widthMm}mm)
               </option>
             </select>
 
@@ -1954,7 +2073,16 @@ export function AppContent() {
                 : ''
             }`}
           >
-            Master Part ({parts.length.toLocaleString('id-ID')})
+            Master Part (
+            {(activeSession.role === 'ADMIN'
+              ? parts.length
+              : parts.filter(
+                  (p) =>
+                    normalizeWarehouseCode(p.warehouse || p.supplier) ===
+                    normalizeWarehouseCode(activeSession.warehouseAssigned)
+                ).length
+            ).toLocaleString('id-ID')}
+            )
           </a>
 
           <a
@@ -1969,7 +2097,15 @@ export function AppContent() {
                 : ''
             }`}
           >
-            Transaksi Label ({transactions.length.toLocaleString('id-ID')})
+            Transaksi Label (
+            {transactions
+              .filter(
+                (t) =>
+                  extractTransactionWarehouse(t) ===
+                  normalizeWarehouseCode(activeSession.warehouseAssigned)
+              )
+              .length.toLocaleString('id-ID')}
+            )
           </a>
 
           <a
@@ -2120,9 +2256,12 @@ export function AppContent() {
         {activeTab === 'TRANSACTIONS' && (
           <TransactionHistoryView
             transactions={transactions}
+            parts={parts}
+            activeSession={activeSession}
             loading={transactionsLoading}
             onReprintTransaction={handleReprintTransaction}
             onDeleteTransaction={handleDeleteTransaction}
+            onResetTransactions={handleResetTransactions}
             onNavigateToPrintStation={() => setActiveTab('PRINT_STATION')}
             permissions={activePermissions}
           />

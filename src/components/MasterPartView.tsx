@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   Cloud,
@@ -61,6 +61,7 @@ const UNITS: PartUnit[] = ['PCS', 'BOX', 'SET', 'KG', 'ROLL', 'PACK', 'LTR', 'MT
 
 const EMPTY_FORM: PartInput = {
   stockCode: '',
+  stockClass: 'A',
   partNumber: '',
   partName: '',
   category: 'PT Antang Gunung Meratus',
@@ -113,24 +114,43 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   const warehouseOptions = STANDARD_WAREHOUSES;
   const distinctWarehouses = STANDARD_WAREHOUSES;
 
-  const filteredParts = parts.filter((part) => {
-    const effectiveWh = isAdmin
-      ? normalizeWarehouseCode(part.warehouse || part.supplier)
-      : userWarehouse;
-    const matchesWh =
-      !isAdmin ||
-      warehouseFilter === 'ALL' ||
-      effectiveWh.toLowerCase() === warehouseFilter.toLowerCase();
+  // Non-admin strictly sees & selects ONLY Master Parts matching their login warehouse; Admin accesses all warehouses
+  const accessibleParts = useMemo(
+    () =>
+      isAdmin
+        ? parts
+        : parts.filter(
+            (part) =>
+              normalizeWarehouseCode(part.warehouse || part.supplier) ===
+              userWarehouse
+          ),
+    [parts, isAdmin, userWarehouse]
+  );
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setCurrentPage(1);
+  }, [userWarehouse, isAdmin]);
+
+  const filteredParts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      (part.stockCode || '').toLowerCase().includes(q) ||
-      part.partNumber.toLowerCase().includes(q) ||
-      part.partName.toLowerCase().includes(q) ||
-      part.rackLocation.toLowerCase().includes(q) ||
-      effectiveWh.toLowerCase().includes(q);
-    return matchesWh && matchesSearch;
-  });
+    return accessibleParts.filter((part) => {
+      const partWh = normalizeWarehouseCode(part.warehouse || part.supplier);
+      const matchesWh =
+        !isAdmin ||
+        warehouseFilter === 'ALL' ||
+        partWh.toLowerCase() === warehouseFilter.toLowerCase();
+      const matchesSearch =
+        !q ||
+        (part.stockCode || '').toLowerCase().includes(q) ||
+        (part.stockClass || '').toLowerCase().includes(q) ||
+        part.partNumber.toLowerCase().includes(q) ||
+        part.partName.toLowerCase().includes(q) ||
+        part.rackLocation.toLowerCase().includes(q) ||
+        partWh.toLowerCase().includes(q);
+      return matchesWh && matchesSearch;
+    });
+  }, [accessibleParts, isAdmin, warehouseFilter, searchQuery]);
 
   const totalPages = Math.max(
     1,
@@ -170,7 +190,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
   };
 
   const handleSendSelectedToQueue = () => {
-    const selected = parts.filter((p) => selectedIds.has(p.id));
+    const selected = accessibleParts.filter((p) => selectedIds.has(p.id));
     if (selected.length === 0) return;
     onAddPartsToPrintQueue(selected);
     setSelectedIds(new Set());
@@ -190,6 +210,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
     setEditingPart(part);
     setFormData({
       stockCode: part.stockCode || part.partNumber,
+      stockClass: part.stockClass || '-',
       partNumber: part.partNumber,
       partName: part.partName,
       category: 'PT Antang Gunung Meratus',
@@ -424,7 +445,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                 {cloudSyncMessage ||
                   'Menyinkronkan seluruh Master Part dengan Database Cloud...'}
               </span>
-            ) : (
+            ) : isAdmin ? (
               <span>
                 <strong>Database Cloud Aktif Otomatis:</strong> Tersimpan di
                 Cloud{' '}
@@ -435,8 +456,16 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                 <strong className="font-mono">
                   {parts.length.toLocaleString('id-ID')}
                 </strong>{' '}
-                Master Part.
+                Master Part (Semua Warehouse).
                 {cloudSyncMessage ? ` · ${cloudSyncMessage}` : ''}
+              </span>
+            ) : (
+              <span>
+                <strong>Akses Master Part Warehouse {userWarehouse}:</strong>{' '}
+                <strong className="font-mono">
+                  {accessibleParts.length.toLocaleString('id-ID')}
+                </strong>{' '}
+                item tersedia sesuai warehouse login Anda (Master Part warehouse lain dikunci).
               </span>
             )}
           </div>
@@ -524,7 +553,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg shrink-0">
               <Lock className="w-3.5 h-3.5 text-amber-700" />
-              Warehouse Otomatis Sesuai Login: {userWarehouse}
+              Hanya Master Part Warehouse {userWarehouse} ({accessibleParts.length.toLocaleString('id-ID')} part)
             </div>
           )}
         </div>
@@ -556,29 +585,35 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
         ) : filteredParts.length === 0 ? (
           <div className="p-12 text-center">
             <h3 className="text-base font-semibold text-slate-900">
-              Belum Ada Data Master Part
+              {isAdmin
+                ? 'Belum Ada Data Master Part'
+                : `Belum Ada Data Master Part untuk Warehouse ${userWarehouse}`}
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-5">
-              Tambahkan data part secara manual, upload dari file Excel/CSV Anda, atau muat 6 contoh part standar PT Antang Gunung Meratus untuk langsung mencoba cetak label 70x50mm.
+              {isAdmin
+                ? 'Tambahkan data part secara manual, upload dari file Excel/CSV Anda, atau muat 6 contoh part standar PT Antang Gunung Meratus untuk langsung mencoba cetak label.'
+                : `Akun Anda hanya dapat mengakses Master Part milik Warehouse ${userWarehouse}. Hubungi Admin apabila Master Part untuk warehouse ini belum diunggah.`}
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={handleLoadDemoParts}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors"
-              >
-                <Sparkles className="w-4 h-4" />
-                Muat 6 Contoh Data Part AGM
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
-              >
-                <Upload className="w-4 h-4" />
-                Upload File Excel / CSV
-              </button>
-            </div>
+            {permissions.canCreateMasterPart && (
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleLoadDemoParts}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Muat 6 Contoh Data Part AGM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  Upload File Excel / CSV
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -601,6 +636,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                     </button>
                   </th>
                   <th className="py-3 px-4">Stock Code & Part Number</th>
+                  <th className="py-3 px-4">Stock Class</th>
                   <th className="py-3 px-4">Nama Barang / Deskripsi</th>
                   <th className="py-3 px-4">Lokasi Rak</th>
                   <th className="py-3 px-4">Warehouse · Barcode</th>
@@ -645,6 +681,11 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                           PN: {part.partNumber}
                         </div>
                       </td>
+                      <td className="py-3 px-4">
+                        <span className="inline-block font-mono font-bold text-slate-800 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded">
+                          {part.stockClass || '-'}
+                        </span>
+                      </td>
                       <td className="py-3 px-4 max-w-md">
                         <div className="font-medium text-slate-900 line-clamp-2 break-words">
                           {part.partName}
@@ -662,6 +703,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                             onChange={(e) =>
                               onUpdatePart(part.id, {
                                 stockCode: sc,
+                                stockClass: part.stockClass || '-',
                                 partNumber: part.partNumber,
                                 partName: part.partName,
                                 category: part.category,
@@ -833,7 +875,7 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
             )}
 
             <form onSubmit={handleFormSubmit} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     Stock Code *
@@ -852,6 +894,25 @@ export const MasterPartView: React.FC<MasterPartViewProps> = ({
                     }
                     placeholder="Misal: SC-1002458"
                     className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Stock Class *
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={BLUEPRINT_CONSTRAINTS.PART.STOCK_CLASS_MAX}
+                    value={formData.stockClass || ''}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        stockClass: e.target.value.toUpperCase(),
+                      })
+                    }
+                    placeholder="Misal: A / B / C / S"
+                    className="w-full px-3 py-2 font-mono font-bold border border-slate-300 rounded-lg focus:outline-none focus:border-slate-900"
                   />
                 </div>
 

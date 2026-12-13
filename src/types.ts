@@ -9,6 +9,7 @@ export const BLUEPRINT_CONSTRAINTS = {
   PART: {
     STOCK_CODE_MIN: 1,
     STOCK_CODE_MAX: 60,
+    STOCK_CLASS_MAX: 40,
     PART_NUMBER_MIN: 1,
     PART_NUMBER_MAX: 60,
     PART_NUMBER_REGEX: /^[A-Za-z0-9_.\-/ ]+$/,
@@ -36,6 +37,44 @@ export const BLUEPRINT_CONSTRAINTS = {
     MAX_PART_NUMBERS_ARRAY: 10,
   },
 } as const;
+
+export type LabelSizePresetId = '70x50' | '150x100';
+
+export const LABEL_SIZE_PRESETS: Record<
+  LabelSizePresetId,
+  {
+    id: LabelSizePresetId;
+    label: string;
+    shortLabel: string;
+    widthMm: number;
+    heightMm: number;
+    gapMm: number;
+    desc: string;
+  }
+> = {
+  '70x50': {
+    id: '70x50',
+    label: 'Standar 70 × 50 mm',
+    shortLabel: '70×50 mm',
+    widthMm: 70,
+    heightMm: 50,
+    gapMm: 3,
+    desc: 'Label standar bin & rak kecil (Lebar 70mm × Tinggi 50mm)',
+  },
+  '150x100': {
+    id: '150x100',
+    label: 'Besar 150 × 100 mm',
+    shortLabel: '150×100 mm',
+    widthMm: 150,
+    heightMm: 100,
+    gapMm: 3,
+    desc: 'Format besar (Lebar 150mm × Tinggi 100mm) · Stock Code & Deskripsi diperbesar',
+  },
+};
+
+export function isLargeLabelFormat(settings: Pick<ThermalLabelSettings, 'widthMm' | 'heightMm'>): boolean {
+  return settings.widthMm >= 120 || settings.heightMm >= 80;
+}
 
 export type PartCategory =
   | 'Mechanical'
@@ -77,6 +116,7 @@ export function buildCombinedBarcode(stockCode: string, warehouse: string): stri
 export interface PartRecord {
   id: string;
   stockCode: string;
+  stockClass: string;
   partNumber: string;
   partName: string;
   category: string;
@@ -93,6 +133,7 @@ export interface PartRecord {
 
 export interface PartInput {
   stockCode: string;
+  stockClass?: string;
   partNumber: string;
   partName: string;
   category: string;
@@ -109,6 +150,7 @@ export type TransactionType = 'INCOMING' | 'PRODUCTION' | 'REPACK' | 'SHIPPING';
 export interface LabelQueueItem {
   queueId: string;
   stockCode: string;
+  stockClass: string;
   partNumber: string;
   partName: string;
   category: string;
@@ -131,8 +173,8 @@ export type ThermalOrientationMode =
   | 'LANDSCAPE_ROTATE_90';
 
 export interface ThermalLabelSettings {
-  widthMm: number;       // Default: 70 (Landscape width)
-  heightMm: number;      // Default: 50 (Landscape height)
+  widthMm: number;       // Default: 70 (Standar 70x50) or 150 (Besar 150x100)
+  heightMm: number;      // Default: 50 (Standar 70x50) or 100 (Besar 150x100)
   gapMm: number;         // Default: 3 (Gap pitch between labels on thermal roll)
   marginSideMm: number;  // Default: 1.5 (Backing paper left/right liner edge)
   codeMode: 'BARCODE_AND_QR' | 'BARCODE_ONLY' | 'QR_ONLY';
@@ -144,6 +186,20 @@ export interface ThermalLabelSettings {
   thermalDarkness: ThermalDarknessLevel;
   invertHeaderBlock: boolean;
   printOrientationMode: ThermalOrientationMode;
+}
+
+export interface TransactionItemSnapshot {
+  stockCode: string;
+  stockClass: string;
+  partNumber: string;
+  partName: string;
+  warehouse: string;
+  rackLocation: string;
+  qtyPerLabel: number;
+  unit: string;
+  lotNumber: string;
+  copies: number;
+  qcStatus: 'PASSED' | 'INSPECTED' | 'HOLD';
 }
 
 export interface LabelTransactionRecord {
@@ -159,6 +215,9 @@ export interface LabelTransactionRecord {
   gapMm: number;
   primaryPartNumber: string;
   primaryPartName: string;
+  stockClass?: string;
+  warehouse?: string;
+  itemsPayload?: string;
   lotNumber: string;
   qtyPerLabel: number;
   unit: string;
@@ -167,6 +226,190 @@ export interface LabelTransactionRecord {
   partNumbers: string[];
   ownerId: string;
   createdAt?: Timestamp;
+}
+
+/**
+ * Extracts the official warehouse code (LBR1, SPT1, IDMG) for a transaction,
+ * supporting both explicit `warehouse` field and legacy `itemsSummary` tags like `[SPT1]`.
+ */
+export function extractTransactionWarehouse(
+  trx: Pick<LabelTransactionRecord, 'warehouse' | 'itemsSummary' | 'itemsPayload'>
+): string {
+  if (trx.warehouse && trx.warehouse.trim()) {
+    return normalizeWarehouseCode(trx.warehouse);
+  }
+  if (trx.itemsPayload) {
+    try {
+      const parsed = JSON.parse(trx.itemsPayload) as Partial<TransactionItemSnapshot>[];
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0]?.warehouse) {
+        return normalizeWarehouseCode(parsed[0].warehouse);
+      }
+    } catch {
+      // Ignore parse error
+    }
+  }
+  const summaryMatch = (trx.itemsSummary || '').match(/\[(LBR1|SPT1|IDMG)\]/i);
+  if (summaryMatch && summaryMatch[1]) {
+    return normalizeWarehouseCode(summaryMatch[1]);
+  }
+  return 'LBR1';
+}
+
+/**
+ * Serializes queue items into a bounded JSON string (<= 58 KB) for Firestore storage.
+ */
+export function serializeTransactionItems(queue: LabelQueueItem[]): string {
+  const snapshots: TransactionItemSnapshot[] = [];
+  let charBudget = 2;
+  const MAX_CHARS = 58000;
+
+  for (const item of queue) {
+    const snap: TransactionItemSnapshot = {
+      stockCode: (item.stockCode || item.partNumber || 'SC-001').slice(0, 60),
+      stockClass: (item.stockClass || '-').trim().toUpperCase().slice(0, 40) || '-',
+      partNumber: (item.partNumber || item.stockCode || 'PRT-001').slice(0, 60),
+      partName: (item.partName || 'Komponen').slice(0, 160),
+      warehouse: normalizeWarehouseCode(item.warehouse),
+      rackLocation: (item.rackLocation || 'RAK-A01').slice(0, 40),
+      qtyPerLabel: Math.min(1000000, Math.max(1, Math.round(item.qtyPerLabel || 1))),
+      unit: (item.unit || 'PCS').slice(0, 20),
+      lotNumber: (item.lotNumber || 'DOC-01').slice(0, 60),
+      copies: Math.min(100, Math.max(1, Math.round(item.copies || 1))),
+      qcStatus:
+        item.qcStatus === 'HOLD'
+          ? 'HOLD'
+          : item.qcStatus === 'INSPECTED'
+          ? 'INSPECTED'
+          : 'PASSED',
+    };
+    const serialized = JSON.stringify(snap);
+    if (charBudget + serialized.length + 2 > MAX_CHARS && snapshots.length > 0) {
+      break;
+    }
+    snapshots.push(snap);
+    charBudget += serialized.length + 1;
+  }
+
+  return JSON.stringify(snapshots);
+}
+
+/**
+ * Resolves all selectable items inside a transaction record so users can choose specific items to reprint.
+ * Works for both new transactions (`itemsPayload`) and legacy transactions (`itemsSummary` + `partNumbers` + Master Part lookup).
+ */
+export function resolveTransactionItems(
+  trx: LabelTransactionRecord,
+  parts: PartRecord[]
+): TransactionItemSnapshot[] {
+  const trxWh = extractTransactionWarehouse(trx);
+
+  // 1. Prefer exact saved item snapshots when present
+  if (trx.itemsPayload) {
+    try {
+      const parsed = JSON.parse(trx.itemsPayload) as Partial<TransactionItemSnapshot>[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((raw) => {
+          const sc = String(raw.stockCode || raw.partNumber || trx.primaryPartNumber || 'SC-001');
+          const pn = String(raw.partNumber || sc);
+          return {
+            stockCode: sc,
+            stockClass: String(raw.stockClass || trx.stockClass || '-').toUpperCase(),
+            partNumber: pn,
+            partName: String(raw.partName || trx.primaryPartName || 'Komponen'),
+            warehouse: normalizeWarehouseCode(raw.warehouse || trxWh),
+            rackLocation: String(raw.rackLocation || trx.rackLocation || 'RAK-A01'),
+            qtyPerLabel: Math.max(1, Math.round(Number(raw.qtyPerLabel) || trx.qtyPerLabel || 1)),
+            unit: String(raw.unit || trx.unit || 'PCS').toUpperCase(),
+            lotNumber: String(raw.lotNumber || trx.lotNumber || 'DOC-01'),
+            copies: Math.min(100, Math.max(1, Math.round(Number(raw.copies) || 1))),
+            qcStatus:
+              raw.qcStatus === 'HOLD'
+                ? 'HOLD'
+                : raw.qcStatus === 'INSPECTED'
+                ? 'INSPECTED'
+                : 'PASSED',
+          };
+        });
+      }
+    } catch {
+      // Fallback to summary / partNumbers parsing below
+    }
+  }
+
+  // 2. Legacy fallback: parse pipe-separated `itemsSummary` entries (e.g. "SC-100 [LBR1] (2x 25 PCS)")
+  const summarySegments = (trx.itemsSummary || '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (summarySegments.length > 0) {
+    const parsedFromSummary: TransactionItemSnapshot[] = [];
+    for (let i = 0; i < summarySegments.length; i++) {
+      const seg = summarySegments[i];
+      const match = seg.match(
+        /^(.+?)\s*(?:\[([^\]]+)\])?\s*\((\d+)x\s+(\d+)\s+([^)]+)\)/i
+      );
+      const codeFromSeg = match ? match[1].trim() : (trx.partNumbers[i] || trx.primaryPartNumber);
+      const whFromSeg = match && match[2] ? normalizeWarehouseCode(match[2]) : trxWh;
+      const copiesFromSeg = match ? Math.min(100, Math.max(1, Number(match[3]) || 1)) : 1;
+      const qtyFromSeg = match ? Math.max(1, Number(match[4]) || trx.qtyPerLabel || 1) : (trx.qtyPerLabel || 1);
+      const unitFromSeg = match ? match[5].trim().toUpperCase() : (trx.unit || 'PCS');
+
+      const pNoCandidate = trx.partNumbers[i] || codeFromSeg;
+      const masterMatch = parts.find(
+        (p) =>
+          p.stockCode.toLowerCase() === codeFromSeg.toLowerCase() ||
+          p.partNumber.toLowerCase() === codeFromSeg.toLowerCase() ||
+          p.partNumber.toLowerCase() === pNoCandidate.toLowerCase()
+      );
+
+      parsedFromSummary.push({
+        stockCode: masterMatch?.stockCode || codeFromSeg || trx.primaryPartNumber,
+        stockClass: masterMatch?.stockClass || trx.stockClass || '-',
+        partNumber: masterMatch?.partNumber || pNoCandidate || codeFromSeg,
+        partName:
+          masterMatch?.partName ||
+          (i === 0 ? trx.primaryPartName : `Part ${codeFromSeg}`),
+        warehouse: whFromSeg,
+        rackLocation: masterMatch?.rackLocation || trx.rackLocation || 'RAK-A01',
+        qtyPerLabel: qtyFromSeg,
+        unit: unitFromSeg,
+        lotNumber: trx.lotNumber || 'DOC-01',
+        copies: copiesFromSeg,
+        qcStatus: 'PASSED',
+      });
+    }
+    if (parsedFromSummary.length > 0) {
+      return parsedFromSummary;
+    }
+  }
+
+  // 3. Final fallback: build from `partNumbers` or primary item
+  const codes = trx.partNumbers.length > 0 ? trx.partNumbers : [trx.primaryPartNumber];
+  return codes.map((code, i) => {
+    const masterMatch = parts.find(
+      (p) =>
+        p.partNumber.toLowerCase() === code.toLowerCase() ||
+        p.stockCode.toLowerCase() === code.toLowerCase()
+    );
+    return {
+      stockCode: masterMatch?.stockCode || code,
+      stockClass: masterMatch?.stockClass || trx.stockClass || '-',
+      partNumber: masterMatch?.partNumber || code,
+      partName:
+        masterMatch?.partName || (i === 0 ? trx.primaryPartName : `Part ${code}`),
+      warehouse: masterMatch?.warehouse ? normalizeWarehouseCode(masterMatch.warehouse) : trxWh,
+      rackLocation: masterMatch?.rackLocation || trx.rackLocation || 'RAK-A01',
+      qtyPerLabel: masterMatch?.standardPack || trx.qtyPerLabel || 1,
+      unit: masterMatch?.unit || trx.unit || 'PCS',
+      lotNumber: trx.lotNumber || 'DOC-01',
+      copies: Math.max(
+        1,
+        Math.round(trx.totalLabelsPrinted / Math.max(1, codes.length))
+      ),
+      qcStatus: 'PASSED',
+    };
+  });
 }
 
 export function sanitizePartInput(raw: Partial<PartInput>) {
@@ -180,6 +423,12 @@ export function sanitizePartInput(raw: Partial<PartInput>) {
     (raw.stockCode || cleanPartNumber)
       .trim()
       .slice(0, BLUEPRINT_CONSTRAINTS.PART.STOCK_CODE_MAX) || cleanPartNumber;
+
+  const cleanStockClass =
+    (raw.stockClass || '-')
+      .trim()
+      .toUpperCase()
+      .slice(0, BLUEPRINT_CONSTRAINTS.PART.STOCK_CLASS_MAX) || '-';
 
   const cleanPartName =
     (raw.partName || 'Komponen Standar')
@@ -216,6 +465,7 @@ export function sanitizePartInput(raw: Partial<PartInput>) {
 
   return {
     stockCode: cleanStockCode,
+    stockClass: cleanStockClass,
     partNumber: cleanPartNumber,
     partName: cleanPartName,
     category: cleanCategory,

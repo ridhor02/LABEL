@@ -40,6 +40,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'stockCode',
+        'stockClass',
         'partNumber',
         'partName',
         'category',
@@ -54,6 +55,7 @@ service cloud.firestore {
         'updatedAt'
       ]) &&
       (!('stockCode' in data) || (data.stockCode is string && data.stockCode.size() >= 1 && data.stockCode.size() <= 60)) &&
+      (!('stockClass' in data) || (data.stockClass is string && data.stockClass.size() >= 1 && data.stockClass.size() <= 40)) &&
       (!('warehouse' in data) || (data.warehouse is string && data.warehouse.size() >= 1 && data.warehouse.size() <= 80)) &&
       data.partNumber is string && data.partNumber.size() >= 1 && data.partNumber.size() <= 60 && data.partNumber.matches('^[A-Za-z0-9_.\\-/ ]+$') &&
       data.partName is string && data.partName.size() >= 1 && data.partName.size() <= 160 &&
@@ -155,6 +157,9 @@ service cloud.firestore {
         'gapMm',
         'primaryPartNumber',
         'primaryPartName',
+        'stockClass',
+        'warehouse',
+        'itemsPayload',
         'lotNumber',
         'qtyPerLabel',
         'unit',
@@ -180,6 +185,9 @@ service cloud.firestore {
       data.gapMm is int && data.gapMm >= 0 && data.gapMm <= 20 &&
       data.primaryPartNumber is string && data.primaryPartNumber.size() >= 1 && data.primaryPartNumber.size() <= 60 &&
       data.primaryPartName is string && data.primaryPartName.size() >= 1 && data.primaryPartName.size() <= 160 &&
+      (!('stockClass' in data) || (data.stockClass is string && data.stockClass.size() >= 1 && data.stockClass.size() <= 40)) &&
+      (!('warehouse' in data) || (data.warehouse is string && data.warehouse.size() >= 1 && data.warehouse.size() <= 20)) &&
+      (!('itemsPayload' in data) || (data.itemsPayload is string && data.itemsPayload.size() >= 2 && data.itemsPayload.size() <= 60000)) &&
       data.lotNumber is string && data.lotNumber.size() >= 1 && data.lotNumber.size() <= 60 &&
       data.qtyPerLabel is int && data.qtyPerLabel >= 1 && data.qtyPerLabel <= 1000000 &&
       data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
@@ -283,6 +291,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'stockCode',
+            'stockClass',
             'partNumber',
             'partName',
             'category',
