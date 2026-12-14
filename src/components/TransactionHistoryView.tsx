@@ -20,7 +20,9 @@ import {
 import {
   ActiveStaffSession,
   ADMIN_ALL_PERMISSIONS,
+  ALL_WAREHOUSES_CODE,
   extractTransactionWarehouse,
+  isAllWarehousesAssignment,
   LabelTransactionRecord,
   normalizeWarehouseCode,
   PartRecord,
@@ -71,11 +73,16 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
   permissions = ADMIN_ALL_PERMISSIONS,
 }) => {
   const isAdmin = (activeSession?.role || 'ADMIN') === 'ADMIN';
+  const isAdminAllWh =
+    isAdmin && isAllWarehousesAssignment(activeSession?.warehouseAssigned);
   const userWarehouse = normalizeWarehouseCode(activeSession?.warehouseAssigned);
+  const defaultWarehouseFilter = isAdminAllWh ? 'ALL' : userWarehouse;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
-  const [warehouseFilter, setWarehouseFilter] = useState<string>(userWarehouse);
+  const [warehouseFilter, setWarehouseFilter] = useState<string>(
+    defaultWarehouseFilter
+  );
 
   // Selective item reprint modal state
   const [activeReprintTrx, setActiveReprintTrx] =
@@ -91,8 +98,8 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
 
   // Keep default warehouse filter aligned with logged-in user's warehouse whenever login changes
   useEffect(() => {
-    setWarehouseFilter(userWarehouse);
-  }, [userWarehouse]);
+    setWarehouseFilter(defaultWarehouseFilter);
+  }, [defaultWarehouseFilter]);
 
   // 1. Scope transactions strictly to login warehouse (STOREMAN locked; ADMIN defaults to login warehouse & can switch)
   const effectiveWarehouseFilter = isAdmin ? warehouseFilter : userWarehouse;
@@ -314,7 +321,10 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
             </span>
           </div>
           <p className="text-sm text-slate-600 mt-1">
-            Menampilkan log transaksi cetak sesuai warehouse login ({userWarehouse}). Klik{' '}
+            {isAdminAllWh
+              ? `Menampilkan log transaksi cetak seluruh warehouse (${ALL_WAREHOUSES_CODE}).`
+              : `Menampilkan log transaksi cetak sesuai warehouse login (${userWarehouse}).`}{' '}
+            Klik{' '}
             <strong className="text-slate-900">Pilih &amp; Cetak Ulang</strong> untuk memilih item tertentu saja atau seluruh item dalam transaksi.
           </p>
         </div>
@@ -432,7 +442,7 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
                     (t) => extractTransactionWarehouse(t) === wh
                   ).length;
                   const isActive = warehouseFilter === wh;
-                  const isLoginWh = wh === userWarehouse;
+                  const isLoginWh = !isAdminAllWh && wh === userWarehouse;
                   return (
                     <button
                       key={wh}
@@ -457,13 +467,14 @@ export const TransactionHistoryView: React.FC<TransactionHistoryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setWarehouseFilter('ALL')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                     warehouseFilter === 'ALL'
                       ? 'bg-slate-900 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                   }`}
                 >
-                  Semua ({transactions.length})
+                  {isAdminAllWh ? `${ALL_WAREHOUSES_CODE} (Login)` : 'Semua'} ·{' '}
+                  {transactions.length}
                 </button>
               </div>
             ) : (

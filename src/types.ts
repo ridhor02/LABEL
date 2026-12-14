@@ -92,8 +92,16 @@ export const STANDARD_WAREHOUSES: string[] = [
   'IDMG',
 ];
 
+export const ALL_WAREHOUSES_CODE = 'ALL WH';
+
+export function isAllWarehousesAssignment(raw?: string | null): boolean {
+  const clean = (raw || '').trim().toUpperCase();
+  return clean === 'ALL WH' || clean === 'ALL' || clean === 'ALL_WH';
+}
+
 /**
- * Ensures any warehouse string (including legacy cached values) resolves strictly to one of the 3 valid warehouses: LBR1, SPT1, or IDMG.
+ * Ensures any physical warehouse string (for parts, labels, barcodes, transactions) resolves strictly
+ * to one of the 3 valid physical warehouses: LBR1, SPT1, or IDMG.
  */
 export function normalizeWarehouseCode(raw?: string | null): string {
   const clean = (raw || '').trim().toUpperCase();
@@ -101,6 +109,21 @@ export function normalizeWarehouseCode(raw?: string | null): string {
   if (clean === 'SPT1' || clean === 'WH-AGM02' || clean === 'WH-KM101') return 'SPT1';
   if (clean === 'IDMG' || clean === 'WH-AGM03' || clean === 'WH-BUNATI') return 'IDMG';
   return 'LBR1';
+}
+
+/**
+ * Normalizes a staff account's assigned warehouse:
+ * - ADMIN accounts may be assigned to 'ALL WH' (full access across all warehouses) or a specific warehouse.
+ * - STOREMAN accounts are strictly restricted to a single physical warehouse (LBR1, SPT1, or IDMG).
+ */
+export function normalizeAssignedWarehouse(
+  raw?: string | null,
+  role?: UserRole
+): string {
+  if (role === 'ADMIN' && isAllWarehousesAssignment(raw)) {
+    return ALL_WAREHOUSES_CODE;
+  }
+  return normalizeWarehouseCode(raw);
 }
 
 /**
@@ -557,7 +580,7 @@ export const DEFAULT_STAFF_ACCOUNTS: StaffAccountRecord[] = [
     fullName: 'Administrator Utama AGM',
     role: 'ADMIN',
     pinCode: 'admin123',
-    warehouseAssigned: 'LBR1',
+    warehouseAssigned: ALL_WAREHOUSES_CODE,
     active: true,
     ownerId: 'system',
   },

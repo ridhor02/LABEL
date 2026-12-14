@@ -21,8 +21,10 @@ import {
 } from 'lucide-react';
 import {
   ActiveStaffSession,
+  ALL_WAREHOUSES_CODE,
   DEFAULT_STOREMAN_PERMISSIONS,
-  normalizeWarehouseCode,
+  isAllWarehousesAssignment,
+  normalizeAssignedWarehouse,
   RolePermissionMatrix,
   StaffAccountInput,
   StaffAccountRecord,
@@ -224,7 +226,9 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
     setRole(acc.role);
     setPassword(acc.pinCode);
     setShowFormPassword(false);
-    setWarehouseAssigned(normalizeWarehouseCode(acc.warehouseAssigned));
+    setWarehouseAssigned(
+      normalizeAssignedWarehouse(acc.warehouseAssigned, acc.role)
+    );
     setActive(acc.active);
     setMustResetPassword(Boolean(acc.mustResetPassword));
     setFormError(null);
@@ -278,7 +282,7 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
       fullName: fullName.trim(),
       role,
       pinCode: password.trim(),
-      warehouseAssigned: normalizeWarehouseCode(warehouseAssigned),
+      warehouseAssigned: normalizeAssignedWarehouse(warehouseAssigned, role),
       active,
       mustResetPassword,
     };
@@ -339,7 +343,10 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
       fullName: acc.fullName,
       role: newRole,
       pinCode: acc.pinCode,
-      warehouseAssigned: acc.warehouseAssigned,
+      warehouseAssigned: normalizeAssignedWarehouse(
+        acc.warehouseAssigned,
+        newRole
+      ),
       active: acc.active,
       mustResetPassword: acc.mustResetPassword,
     });
@@ -693,7 +700,13 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                       {acc.fullName}
                     </td>
                     <td className="py-3 px-4 font-mono font-bold text-slate-700">
-                      {acc.warehouseAssigned}
+                      {isAllWarehousesAssignment(acc.warehouseAssigned) ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-900 text-white text-[11px] font-mono font-bold">
+                          {ALL_WAREHOUSES_CODE}
+                        </span>
+                      ) : (
+                        acc.warehouseAssigned
+                      )}
                     </td>
                     <td className="py-3 px-4 font-mono text-slate-600">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1077,8 +1090,17 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
                       setRole(nextRole);
-                      if (!editingStaff && nextRole === 'STOREMAN') {
-                        setMustResetPassword(true);
+                      if (nextRole === 'ADMIN') {
+                        if (!editingStaff) {
+                          setWarehouseAssigned(ALL_WAREHOUSES_CODE);
+                        }
+                      } else {
+                        if (!editingStaff) {
+                          setMustResetPassword(true);
+                        }
+                        if (isAllWarehousesAssignment(warehouseAssigned)) {
+                          setWarehouseAssigned('LBR1');
+                        }
                       }
                     }}
                     className="w-full px-3 py-2 font-bold border border-slate-300 rounded-lg bg-white"
@@ -1093,10 +1115,15 @@ export const AccessControlView: React.FC<AccessControlViewProps> = ({
                     Warehouse Penugasan *
                   </label>
                   <select
-                    value={normalizeWarehouseCode(warehouseAssigned)}
+                    value={normalizeAssignedWarehouse(warehouseAssigned, role)}
                     onChange={(e) => setWarehouseAssigned(e.target.value)}
                     className="w-full px-3 py-2 font-mono font-bold border border-slate-300 rounded-lg bg-white"
                   >
+                    {role === 'ADMIN' && (
+                      <option value={ALL_WAREHOUSES_CODE}>
+                        ALL WH (Full Akses Semua Warehouse)
+                      </option>
+                    )}
                     {STANDARD_WAREHOUSES.map((wh) => (
                       <option key={wh} value={wh}>
                         {wh}

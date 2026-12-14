@@ -29,13 +29,16 @@ import {
 import {
   ActiveStaffSession,
   ADMIN_ALL_PERMISSIONS,
+  ALL_WAREHOUSES_CODE,
   BLUEPRINT_CONSTRAINTS,
   buildCombinedBarcode,
   DEFAULT_STAFF_ACCOUNTS,
   DEFAULT_STOREMAN_PERMISSIONS,
   extractTransactionWarehouse,
+  isAllWarehousesAssignment,
   LabelQueueItem,
   LabelTransactionRecord,
+  normalizeAssignedWarehouse,
   normalizeWarehouseCode,
   PartInput,
   PartRecord,
@@ -202,7 +205,10 @@ export function AppContent() {
         const parsed = JSON.parse(saved) as ActiveStaffSession;
         return {
           ...parsed,
-          warehouseAssigned: normalizeWarehouseCode(parsed.warehouseAssigned),
+          warehouseAssigned: normalizeAssignedWarehouse(
+            parsed.warehouseAssigned,
+            parsed.role
+          ),
         };
       }
     } catch {
@@ -212,7 +218,7 @@ export function AppContent() {
       username: 'admin',
       fullName: 'Administrator Utama AGM',
       role: 'ADMIN',
-      warehouseAssigned: 'LBR1',
+      warehouseAssigned: ALL_WAREHOUSES_CODE,
       authMode: 'STAFF_PIN',
     };
   });
@@ -270,7 +276,10 @@ export function AppContent() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const normalizedParsed = parsed.map((p) => ({
             ...p,
-            warehouseAssigned: normalizeWarehouseCode(p.warehouseAssigned),
+            warehouseAssigned: normalizeAssignedWarehouse(
+              p.warehouseAssigned,
+              p.role
+            ),
           }));
           const mergedDefaults = [
             ...DEFAULT_STAFF_ACCOUNTS.filter(
@@ -1154,14 +1163,17 @@ export function AppContent() {
           const uname = String(d.username || '').trim();
           if (!uname) continue;
           const unameLower = uname.toLowerCase();
+          const parsedRole: UserRole =
+            d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN';
           const rec: StaffAccountRecord = {
             id: docSnap.id,
             username: uname,
             fullName: String(d.fullName || ''),
-            role: (d.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN') as UserRole,
+            role: parsedRole,
             pinCode: String(d.pinCode || '1234'),
-            warehouseAssigned: normalizeWarehouseCode(
-              String(d.warehouseAssigned || 'LBR1')
+            warehouseAssigned: normalizeAssignedWarehouse(
+              String(d.warehouseAssigned || 'LBR1'),
+              parsedRole
             ),
             active: Boolean(d.active ?? true),
             mustResetPassword:
@@ -1216,8 +1228,9 @@ export function AppContent() {
                     fullName: (loc.fullName || 'Petugas AGM').trim().slice(0, 80),
                     role: loc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN',
                     pinCode: safePin,
-                    warehouseAssigned: normalizeWarehouseCode(
-                      loc.warehouseAssigned
+                    warehouseAssigned: normalizeAssignedWarehouse(
+                      loc.warehouseAssigned,
+                      loc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN'
                     ),
                     active: Boolean(loc.active ?? true),
                     mustResetPassword: Boolean(loc.mustResetPassword ?? false),
@@ -1316,7 +1329,10 @@ export function AppContent() {
       'Petugas Gudang AGM';
     const validRole: UserRole =
       targetAcc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN';
-    const validWarehouse = normalizeWarehouseCode(targetAcc.warehouseAssigned);
+    const validWarehouse = normalizeAssignedWarehouse(
+      targetAcc.warehouseAssigned,
+      validRole
+    );
 
     const path = `staff_accounts/${docId}`;
     try {
@@ -1359,6 +1375,10 @@ export function AppContent() {
 
     const sessionWithToken: ActiveStaffSession = {
       ...session,
+      warehouseAssigned: normalizeAssignedWarehouse(
+        session.warehouseAssigned,
+        session.role
+      ),
       sessionToken: newToken,
     };
 
@@ -1629,7 +1649,10 @@ export function AppContent() {
       fullName: input.fullName.slice(0, 80),
       role: input.role,
       pinCode: input.pinCode.slice(0, 20),
-      warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+      warehouseAssigned: normalizeAssignedWarehouse(
+        input.warehouseAssigned,
+        input.role
+      ).slice(0, 60),
       active: input.active,
       mustResetPassword: mustReset,
       ownerId: effectiveOwnerId,
@@ -1669,6 +1692,10 @@ export function AppContent() {
     if (activeSession.role !== 'ADMIN') return;
     const mustReset = Boolean(input.mustResetPassword);
     persistForceResetFlag(input.username, mustReset);
+    const normalizedWh = normalizeAssignedWarehouse(
+      input.warehouseAssigned,
+      input.role
+    ).slice(0, 60);
     const nextList = staffAccounts.map((acc) =>
       acc.id === id
         ? {
@@ -1677,7 +1704,7 @@ export function AppContent() {
             fullName: input.fullName.slice(0, 80),
             role: input.role,
             pinCode: input.pinCode.slice(0, 20),
-            warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+            warehouseAssigned: normalizedWh,
             active: input.active,
             mustResetPassword: mustReset,
           }
@@ -1700,7 +1727,7 @@ export function AppContent() {
           username: input.username,
           fullName: input.fullName,
           role: input.role,
-          warehouseAssigned: input.warehouseAssigned,
+          warehouseAssigned: normalizedWh,
           authMode: activeSession.authMode,
         },
         true
@@ -1722,7 +1749,7 @@ export function AppContent() {
           fullName: input.fullName.slice(0, 80),
           role: input.role,
           pinCode: input.pinCode.slice(0, 20),
-          warehouseAssigned: input.warehouseAssigned.slice(0, 60),
+          warehouseAssigned: normalizedWh,
           active: input.active,
           mustResetPassword: mustReset,
           ownerId: effectiveOwnerId,
@@ -1783,7 +1810,10 @@ export function AppContent() {
           fullName: target.fullName.slice(0, 80),
           role: target.role,
           pinCode: cleanPass,
-          warehouseAssigned: normalizeWarehouseCode(target.warehouseAssigned),
+          warehouseAssigned: normalizeAssignedWarehouse(
+            target.warehouseAssigned,
+            target.role
+          ),
           active: Boolean(target.active ?? true),
           mustResetPassword: mustResetOnNextLogin,
           ownerId: effectiveOwnerId,
@@ -2098,13 +2128,15 @@ export function AppContent() {
             }`}
           >
             Transaksi Label (
-            {transactions
-              .filter(
-                (t) =>
-                  extractTransactionWarehouse(t) ===
-                  normalizeWarehouseCode(activeSession.warehouseAssigned)
-              )
-              .length.toLocaleString('id-ID')}
+            {(activeSession.role === 'ADMIN' &&
+            isAllWarehousesAssignment(activeSession.warehouseAssigned)
+              ? transactions.length
+              : transactions.filter(
+                  (t) =>
+                    extractTransactionWarehouse(t) ===
+                    normalizeWarehouseCode(activeSession.warehouseAssigned)
+                ).length
+            ).toLocaleString('id-ID')}
             )
           </a>
 
