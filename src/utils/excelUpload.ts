@@ -86,7 +86,10 @@ export const DEMO_MASTER_PARTS: PartInput[] = [
   },
 ];
 
-function findColumnValue(row: Record<string, unknown>, candidates: string[]): string {
+function findRawColumnValue(
+  row: Record<string, unknown>,
+  candidates: string[]
+): unknown {
   const keys = Object.keys(row);
   // 1. Exact normalized match
   for (const candidate of candidates) {
@@ -100,7 +103,7 @@ function findColumnValue(row: Record<string, unknown>, candidates: string[]): st
       row[matchedKey] !== null &&
       String(row[matchedKey]).trim() !== ''
     ) {
-      return String(row[matchedKey]).trim();
+      return row[matchedKey];
     }
   }
   // 2. Substring normalized match for flexible Excel headers
@@ -116,10 +119,274 @@ function findColumnValue(row: Record<string, unknown>, candidates: string[]): st
       row[matchedKey] !== null &&
       String(row[matchedKey]).trim() !== ''
     ) {
-      return String(row[matchedKey]).trim();
+      return row[matchedKey];
     }
   }
   return '';
+}
+
+function findColumnValue(row: Record<string, unknown>, candidates: string[]): string {
+  const raw = findRawColumnValue(row, candidates);
+  if (raw === undefined || raw === null) return '';
+  return String(raw).trim();
+}
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  januari: 1,
+  january: 1,
+  feb: 2,
+  peb: 2,
+  februari: 2,
+  pebruari: 2,
+  february: 2,
+  mar: 3,
+  maret: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  mei: 5,
+  may: 5,
+  jun: 6,
+  juni: 6,
+  june: 6,
+  jul: 7,
+  juli: 7,
+  july: 7,
+  agu: 8,
+  agt: 8,
+  agustus: 8,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  okt: 10,
+  oktober: 10,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  nop: 11,
+  november: 11,
+  nopember: 11,
+  des: 12,
+  desember: 12,
+  dec: 12,
+  december: 12,
+};
+
+function formatValidIsoDate(year: number, month: number, day: number): string | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day)
+  ) {
+    return null;
+  }
+  const fullYear =
+    year >= 0 && year < 100 ? (year >= 70 ? 1900 + year : 2000 + year) : year;
+  if (fullYear < 1900 || fullYear > 2150) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const check = new Date(Date.UTC(fullYear, month - 1, day));
+  if (
+    check.getUTCFullYear() !== fullYear ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return `${String(fullYear).padStart(4, '0')}-${String(month).padStart(
+    2,
+    '0'
+  )}-${String(day).padStart(2, '0')}`;
+}
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Normalizes any Excel/CSV date value (Excel serial number, Date instance, DD/MM/YYYY, DD-MM-YYYY,
+ * MM/DD/YYYY, YYYY/MM/DD, YYYYMMDD, or Indonesian/English named month strings like "14 Des 2026" / "14-Dec-26")
+ * into strict YYYY-MM-DD format required by <input type="date"> and thermal labels.
+ */
+export function normalizeExcelDateToIso(
+  rawValue: unknown,
+  fallbackIso: string = getLocalTodayIso()
+): string {
+  if (rawValue === undefined || rawValue === null) return fallbackIso;
+
+  // 1. JS Date object
+  if (rawValue instanceof Date && !Number.isNaN(rawValue.getTime())) {
+    // Shift by +12h when converting from UTC-midnight SheetJS Date objects to avoid timezone off-by-one shifts
+    const shifted = new Date(rawValue.getTime() + 12 * 3600 * 1000);
+    return (
+      formatValidIsoDate(
+        shifted.getUTCFullYear(),
+        shifted.getUTCMonth() + 1,
+        shifted.getUTCDate()
+      ) || fallbackIso
+    );
+  }
+
+  // 2. Numeric Excel serial date (e.g., 46369) or 8-digit compact numeric date (e.g., 20261214)
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+    const intVal = Math.floor(rawValue);
+    if (intVal >= 19000101 && intVal <= 21501231) {
+      const s = String(intVal);
+      const iso = formatValidIsoDate(
+        Number(s.slice(0, 4)),
+        Number(s.slice(4, 6)),
+        Number(s.slice(6, 8))
+      );
+      if (iso) return iso;
+    }
+    if (rawValue >= 1 && rawValue <= 100000) {
+      const parsed = XLSX.SSF.parse_date_code(rawValue);
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        const iso = formatValidIsoDate(parsed.y, parsed.m, parsed.d);
+        if (iso) return iso;
+      }
+    }
+  }
+
+  const text = String(rawValue)
+    .replace(/\u00a0/g, ' ')
+    .replace(/^'+/, '')
+    .trim();
+  if (!text) return fallbackIso;
+
+  // 3. Stringified Excel serial number (e.g., "46369" or "46369.5")
+  if (/^\d{4,6}(?:\.\d+)?$/.test(text)) {
+    const serial = Number(text);
+    if (serial >= 1 && serial <= 100000) {
+      const parsed = XLSX.SSF.parse_date_code(serial);
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        const iso = formatValidIsoDate(parsed.y, parsed.m, parsed.d);
+        if (iso) return iso;
+      }
+    }
+  }
+
+  // 4. Compact 8-digit string ("20261214" or "14122026")
+  if (/^\d{8}$/.test(text)) {
+    const first4 = Number(text.slice(0, 4));
+    if (first4 >= 1900 && first4 <= 2150) {
+      const iso = formatValidIsoDate(
+        first4,
+        Number(text.slice(4, 6)),
+        Number(text.slice(6, 8))
+      );
+      if (iso) return iso;
+    } else {
+      const iso = formatValidIsoDate(
+        Number(text.slice(4, 8)),
+        Number(text.slice(2, 4)),
+        Number(text.slice(0, 2))
+      );
+      if (iso) return iso;
+    }
+  }
+
+  // 5. Year-first formats: YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD (with optional time)
+  const ymdMatch = text.match(
+    /^(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})(?:[T\s].*)?$/
+  );
+  if (ymdMatch) {
+    const iso = formatValidIsoDate(
+      Number(ymdMatch[1]),
+      Number(ymdMatch[2]),
+      Number(ymdMatch[3])
+    );
+    if (iso) return iso;
+  }
+
+  // 6. Day-first (Indonesian default) or Month-first numeric formats: DD/MM/YYYY, DD-MM-YY, MM/DD/YYYY, DD.MM.YYYY
+  const dmyMatch = text.match(
+    /^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2,4})(?:[T\s].*)?$/
+  );
+  if (dmyMatch) {
+    const first = Number(dmyMatch[1]);
+    const second = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+
+    // If second > 12 and first <= 12, it is unambiguously MM/DD/YYYY (US Excel format)
+    if (second > 12 && first <= 12) {
+      const iso = formatValidIsoDate(year, first, second);
+      if (iso) return iso;
+    }
+    // Otherwise default to DD/MM/YYYY (Indonesian standard)
+    const iso = formatValidIsoDate(year, second, first);
+    if (iso) return iso;
+  }
+
+  // 7. Named month formats: "14 Des 2026", "14-Dec-2026", "14-Dec-26", "14/Jan/2026"
+  const dMonYMatch = text.match(
+    /^(\d{1,2})[\s\-/.,]+([A-Za-z]+)[\s\-/.,]+(\d{2,4})(?:[\s,].*)?$/
+  );
+  if (dMonYMatch) {
+    const mNum = MONTH_NAME_MAP[dMonYMatch[2].toLowerCase()];
+    if (mNum) {
+      const iso = formatValidIsoDate(
+        Number(dMonYMatch[3]),
+        mNum,
+        Number(dMonYMatch[1])
+      );
+      if (iso) return iso;
+    }
+  }
+
+  // 8. Named month first: "Dec 14, 2026", "Desember 14 2026"
+  const monDYMatch = text.match(
+    /^([A-Za-z]+)[\s\-/.,]+(\d{1,2})[\s\-/.,]+(\d{2,4})(?:[\s,].*)?$/
+  );
+  if (monDYMatch) {
+    const mNum = MONTH_NAME_MAP[monDYMatch[1].toLowerCase()];
+    if (mNum) {
+      const iso = formatValidIsoDate(
+        Number(monDYMatch[3]),
+        mNum,
+        Number(monDYMatch[2])
+      );
+      if (iso) return iso;
+    }
+  }
+
+  // 9. Year + named month + day: "2026-Dec-14", "2026 Des 14"
+  const yMonDMatch = text.match(
+    /^(\d{4})[\s\-/.,]+([A-Za-z]+)[\s\-/.,]+(\d{1,2})(?:[\s,].*)?$/
+  );
+  if (yMonDMatch) {
+    const mNum = MONTH_NAME_MAP[yMonDMatch[2].toLowerCase()];
+    if (mNum) {
+      const iso = formatValidIsoDate(
+        Number(yMonDMatch[1]),
+        mNum,
+        Number(yMonDMatch[3])
+      );
+      if (iso) return iso;
+    }
+  }
+
+  // 10. Final native Date.parse fallback (e.g., RFC / long string dates)
+  const nativeMs = Date.parse(text);
+  if (!Number.isNaN(nativeMs)) {
+    const dt = new Date(nativeMs);
+    const iso = formatValidIsoDate(
+      dt.getFullYear(),
+      dt.getMonth() + 1,
+      dt.getDate()
+    );
+    if (iso) return iso;
+  }
+
+  return fallbackIso;
 }
 
 const IDB_NAME = 'AGM_LABEL_PRO_DB_V1';
@@ -372,8 +639,9 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
   const worksheet = workbook.Sheets[firstSheetName];
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
     defval: '',
+    raw: true,
   });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayIso();
 
   const items: LabelQueueItem[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -430,8 +698,11 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
       ]) || `DOC-${today.replace(/-/g, '').slice(2)}-0${i + 1}`;
     const rackLocation =
       findColumnValue(row, [
+        'binLocation',
+        'Bin Location',
         'rackLocation',
         'Lokasi Rak',
+        'Storage Bin',
         'Rak',
         'Rack',
         'Lokasi',
@@ -446,9 +717,31 @@ export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]>
         'supplier',
         'Supplier',
       ]) || 'LBR1';
-    const prodDate =
-      findColumnValue(row, ['prodDate', 'Tanggal', 'Tgl Produksi', 'Date']) ||
-      today;
+    const rawProdDate = findRawColumnValue(row, [
+      'prodDate',
+      'Tanggal',
+      'Tgl',
+      'Tgl Produksi',
+      'Tanggal Produksi',
+      'Tanggal Cetak',
+      'Tgl Cetak',
+      'Tanggal Masuk',
+      'Tgl Masuk',
+      'Tanggal Terima',
+      'Tgl Terima',
+      'Tanggal Dokumen',
+      'Tgl Dokumen',
+      'Tgl Dok',
+      'Receive Date',
+      'Receipt Date',
+      'Posting Date',
+      'Doc Date',
+      'Document Date',
+      'Print Date',
+      'Trans Date',
+      'Date',
+    ]);
+    const prodDate = normalizeExcelDateToIso(rawProdDate, today);
     const copiesStr = findColumnValue(row, [
       'copies',
       'Jumlah Copy',
@@ -550,14 +843,14 @@ export function downloadMasterPartTemplate() {
  * Generates and downloads an Excel (.xlsx) template for Batch Print Queue upload.
  */
 export function downloadPrintQueueTemplate() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalTodayIso();
   const sampleRows = DEMO_MASTER_PARTS.slice(0, 4).map((p, idx) => ({
     'Stock Code': p.stockCode,
     'Stock Class': p.stockClass || '-',
     'Part Number': p.partNumber,
     'Nama Barang': p.partName,
     'Warehouse': p.warehouse,
-    'Lokasi Rak': p.rackLocation,
+    'Bin Location': p.rackLocation,
     'Qty Per Label': p.standardPack,
     'Satuan': p.unit,
     'No Document Number': `DOC-2612-A0${idx + 1}`,
