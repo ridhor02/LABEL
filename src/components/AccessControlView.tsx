@@ -1350,15 +1350,22 @@ function authenticateStaffCredentials(
     };
   }
 
-  // Match stored password (or fallback default password if legacy localStorage cached '1234')
-  const isDefaultAdmin =
+  // Match stored password (only allow legacy default fallback if pinCode is empty or legacy '1234')
+  const isLegacyUnsetPin = !found.pinCode || found.pinCode === '1234';
+  const isLegacyDefaultAdmin =
+    isLegacyUnsetPin &&
     (cleanUser === 'admin' || cleanUser === 'admin.agm') &&
-    (cleanPass === 'admin123' || cleanPass === found.pinCode);
-  const isDefaultStoreman =
+    cleanPass === 'admin123';
+  const isLegacyDefaultStoreman =
+    isLegacyUnsetPin &&
     (cleanUser === 'storeman' || cleanUser === 'storeman.agm') &&
-    (cleanPass === 'storeman123' || cleanPass === found.pinCode);
+    cleanPass === 'storeman123';
 
-  if (found.pinCode !== cleanPass && !isDefaultAdmin && !isDefaultStoreman) {
+  if (
+    found.pinCode !== cleanPass &&
+    !isLegacyDefaultAdmin &&
+    !isLegacyDefaultStoreman
+  ) {
     return {
       error:
         'Password yang Anda masukkan salah. Silakan periksa kembali password Anda.',
@@ -1409,6 +1416,7 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
 
   const handleConnectCloudClick = async () => {
     if (!onConnectCloudDatabase) return;
@@ -1474,14 +1482,25 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
       return;
     }
 
-    await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
-    onLoginSuccess({
-      username: pendingResetAccount.username,
-      fullName: pendingResetAccount.fullName,
-      role: pendingResetAccount.role,
-      warehouseAssigned: pendingResetAccount.warehouseAssigned,
-      authMode: 'STAFF_PIN',
-    });
+    setIsSavingPassword(true);
+    try {
+      await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
+      onLoginSuccess({
+        username: pendingResetAccount.username,
+        fullName: pendingResetAccount.fullName,
+        role: pendingResetAccount.role,
+        warehouseAssigned: pendingResetAccount.warehouseAssigned,
+        authMode: 'STAFF_PIN',
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Gagal menyimpan password baru ke database: ${err.message}`
+          : 'Gagal menyimpan password baru. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
   };
 
   const handleStandaloneResetSubmit = async (e: React.FormEvent) => {
@@ -1511,14 +1530,25 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
       return;
     }
 
-    await onCompleteFirstLoginReset(result.account.id, cleanNew);
-    setManualResetMode(false);
-    setPasswordInput('');
-    setNewPasswordInput('');
-    setConfirmPasswordInput('');
-    setResetSuccessMsg(
-      `Password untuk akun "${result.account.username}" berhasil diperbarui. Silakan masuk dengan password baru Anda.`
-    );
+    setIsSavingPassword(true);
+    try {
+      await onCompleteFirstLoginReset(result.account.id, cleanNew);
+      setManualResetMode(false);
+      setPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmPasswordInput('');
+      setResetSuccessMsg(
+        `Password untuk akun "${result.account.username}" berhasil diperbarui. Silakan masuk dengan password baru Anda.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Gagal menyimpan password baru ke database: ${err.message}`
+          : 'Gagal menyimpan password baru. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
   };
 
   return (
@@ -1662,10 +1692,11 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+                disabled={isSavingPassword}
+                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Simpan Password Baru & Masuk
+                {isSavingPassword ? 'Menyimpan...' : 'Simpan Password Baru & Masuk'}
               </button>
             </div>
           </form>
@@ -1774,10 +1805,11 @@ export const StaffLoginScreen: React.FC<StaffLoginScreenProps> = ({
               </button>
               <button
                 type="submit"
-                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
+                disabled={isSavingPassword}
+                className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-xs"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                Simpan Password Baru
+                {isSavingPassword ? 'Menyimpan...' : 'Simpan Password Baru'}
               </button>
             </div>
           </form>
@@ -1888,6 +1920,7 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -1954,15 +1987,26 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
       return;
     }
 
-    await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
-    onSelectSession({
-      username: pendingResetAccount.username,
-      fullName: pendingResetAccount.fullName,
-      role: pendingResetAccount.role,
-      warehouseAssigned: pendingResetAccount.warehouseAssigned,
-      authMode: 'STAFF_PIN',
-    });
-    onClose();
+    setIsSavingPassword(true);
+    try {
+      await onCompleteFirstLoginReset(pendingResetAccount.id, cleanNew);
+      onSelectSession({
+        username: pendingResetAccount.username,
+        fullName: pendingResetAccount.fullName,
+        role: pendingResetAccount.role,
+        warehouseAssigned: pendingResetAccount.warehouseAssigned,
+        authMode: 'STAFF_PIN',
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Gagal menyimpan password baru ke database: ${err.message}`
+          : 'Gagal menyimpan password baru. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSavingPassword(false);
+    }
   };
 
   return (
@@ -2068,10 +2112,11 @@ export const StaffLoginModal: React.FC<StaffLoginModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
+                disabled={isSavingPassword}
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 rounded-lg cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Simpan Password & Masuk
+                {isSavingPassword ? 'Menyimpan...' : 'Simpan Password & Masuk'}
               </button>
             </div>
           </form>

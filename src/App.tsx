@@ -299,6 +299,10 @@ export function AppContent() {
     return DEFAULT_STAFF_ACCOUNTS;
   });
 
+  // Always holds the latest staffAccounts synchronously so async login/reset flows never read stale closures
+  const staffAccountsRef = React.useRef<StaffAccountRecord[]>(staffAccounts);
+  staffAccountsRef.current = staffAccounts;
+
   const activePermissions: RolePermissionMatrix =
     activeSession.role === 'ADMIN' ? ADMIN_ALL_PERMISSIONS : storemanPermissions;
 
@@ -1193,8 +1197,10 @@ export function AppContent() {
           if (!prevRec) {
             byUsername.set(unameLower, rec);
           } else {
-            const prevTs = prevRec.updatedAt?.toMillis?.() || 0;
-            const curTs = rec.updatedAt?.toMillis?.() || 0;
+            const prevTs = prevRec.updatedAt?.toMillis?.() ?? Number.MAX_SAFE_INTEGER;
+            const curTs = docSnap.metadata.hasPendingWrites
+              ? Number.MAX_SAFE_INTEGER
+              : rec.updatedAt?.toMillis?.() ?? 0;
             if (curTs >= prevTs) {
               byUsername.set(unameLower, rec);
             }
@@ -1253,6 +1259,7 @@ export function AppContent() {
           ),
           ...cloudStaff,
         ];
+        staffAccountsRef.current = merged;
         setStaffAccounts(merged);
         try {
           localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(merged));
@@ -1306,8 +1313,9 @@ export function AppContent() {
     newToken: string
   ) => {
     const unameLower = username.toLowerCase();
+    const latestAccounts = staffAccountsRef.current;
     const targetAcc =
-      staffAccounts.find((a) => a.username.toLowerCase() === unameLower) ||
+      latestAccounts.find((a) => a.username.toLowerCase() === unameLower) ||
       DEFAULT_STAFF_ACCOUNTS.find(
         (a) => a.username.toLowerCase() === unameLower
       );
@@ -1320,40 +1328,66 @@ export function AppContent() {
         ? targetAcc.id
         : `staff_def_${safeUname}`;
 
-    const rawPin = (targetAcc.pinCode || '1234').trim().slice(0, 20);
-    const validPin = rawPin.length >= 4 ? rawPin : '1234';
-    const validUsername =
-      (targetAcc.username || 'admin').trim().slice(0, 50) || 'admin';
-    const validFullName =
-      (targetAcc.fullName || 'Petugas Gudang AGM').trim().slice(0, 80) ||
-      'Petugas Gudang AGM';
-    const validRole: UserRole =
-      targetAcc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN';
-    const validWarehouse = normalizeAssignedWarehouse(
-      targetAcc.warehouseAssigned,
-      validRole
-    );
-
     const path = `staff_accounts/${docId}`;
+    const docRef = doc(db, 'staff_accounts', docId);
+    const tokenPayload = {
+      activeSessionToken: newToken.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    };
+
     try {
-      await setDoc(
-        doc(db, 'staff_accounts', docId),
-        {
-          username: validUsername,
-          fullName: validFullName,
-          role: validRole,
-          pinCode: validPin,
-          warehouseAssigned: validWarehouse,
-          active: Boolean(targetAcc.active ?? true),
-          mustResetPassword: Boolean(targetAcc.mustResetPassword ?? false),
-          activeSessionToken: newToken.slice(0, 120),
-          ownerId: effectiveOwnerId,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
+      // Targeted updateDoc ONLY touches activeSessionToken & updatedAt so it can NEVER overwrite pinCode or mustResetPassword
+      await updateDoc(docRef, tokenPayload);
+    } catch (updateErr) {
+      const code =
+        typeof updateErr === 'object' &&
+        updateErr !== null &&
+        'code' in updateErr
+          ? String((updateErr as { code?: unknown }).code)
+          : '';
+      // If this default account does not have a Firestore doc yet, create it cleanly from the latest ref state
+      if (code === 'not-found' || targetAcc.id.startsWith('default-')) {
+        const freshAcc =
+          staffAccountsRef.current.find(
+            (a) => a.username.toLowerCase() === unameLower
+          ) || targetAcc;
+        const rawPin = (freshAcc.pinCode || '1234').trim().slice(0, 20);
+        const validPin = rawPin.length >= 4 ? rawPin : '1234';
+        const validUsername =
+          (freshAcc.username || 'admin').trim().slice(0, 50) || 'admin';
+        const validFullName =
+          (freshAcc.fullName || 'Petugas Gudang AGM').trim().slice(0, 80) ||
+          'Petugas Gudang AGM';
+        const validRole: UserRole =
+          freshAcc.role === 'ADMIN' ? 'ADMIN' : 'STOREMAN';
+        const validWarehouse = normalizeAssignedWarehouse(
+          freshAcc.warehouseAssigned,
+          validRole
+        );
+        try {
+          await setDoc(
+            docRef,
+            {
+              username: validUsername,
+              fullName: validFullName,
+              role: validRole,
+              pinCode: validPin,
+              warehouseAssigned: validWarehouse,
+              active: Boolean(freshAcc.active ?? true),
+              mustResetPassword: Boolean(freshAcc.mustResetPassword ?? false),
+              activeSessionToken: newToken.slice(0, 120),
+              ownerId: effectiveOwnerId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch (setErr) {
+          handleFirestoreError(setErr, OperationType.WRITE, path);
+        }
+      } else {
+        handleFirestoreError(updateErr, OperationType.UPDATE, path);
+      }
     }
   };
 
@@ -1393,6 +1427,7 @@ export function AppContent() {
           ? { ...acc, activeSessionToken: newToken }
           : acc
       );
+      staffAccountsRef.current = next;
       try {
         localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(next));
       } catch {
@@ -1658,7 +1693,8 @@ export function AppContent() {
       ownerId: effectiveOwnerId,
     };
     persistForceResetFlag(localRecord.username, mustReset);
-    const nextList = [...staffAccounts, localRecord];
+    const nextList = [...staffAccountsRef.current, localRecord];
+    staffAccountsRef.current = nextList;
     setStaffAccounts(nextList);
     try {
       localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
@@ -1696,10 +1732,20 @@ export function AppContent() {
       input.warehouseAssigned,
       input.role
     ).slice(0, 60);
-    const nextList = staffAccounts.map((acc) =>
+    const safeUname =
+      input.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
+      'user';
+    const targetDocId = id.startsWith('default-')
+      ? `staff_def_${safeUname}`
+      : id;
+
+    const currentList = staffAccountsRef.current;
+    const prevTarget = currentList.find((a) => a.id === id);
+    const nextList = currentList.map((acc) =>
       acc.id === id
         ? {
             ...acc,
+            id: targetDocId,
             username: input.username.slice(0, 50),
             fullName: input.fullName.slice(0, 80),
             role: input.role,
@@ -1710,6 +1756,7 @@ export function AppContent() {
           }
         : acc
     );
+    staffAccountsRef.current = nextList;
     setStaffAccounts(nextList);
     try {
       localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
@@ -1717,29 +1764,6 @@ export function AppContent() {
       // Ignore
     }
 
-    if (
-      activeSession.username.toLowerCase() === input.username.toLowerCase() ||
-      staffAccounts.find((a) => a.id === id)?.username.toLowerCase() ===
-        activeSession.username.toLowerCase()
-    ) {
-      handleSwitchSession(
-        {
-          username: input.username,
-          fullName: input.fullName,
-          role: input.role,
-          warehouseAssigned: normalizedWh,
-          authMode: activeSession.authMode,
-        },
-        true
-      );
-    }
-
-    const safeUname =
-      input.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
-      'user';
-    const targetDocId = id.startsWith('default-')
-      ? `staff_def_${safeUname}`
-      : id;
     const path = `staff_accounts/${targetDocId}`;
     try {
       await setDoc(
@@ -1760,40 +1784,50 @@ export function AppContent() {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
+
+    if (
+      activeSession.username.toLowerCase() === input.username.toLowerCase() ||
+      prevTarget?.username.toLowerCase() ===
+        activeSession.username.toLowerCase()
+    ) {
+      handleSwitchSession(
+        {
+          username: input.username,
+          fullName: input.fullName,
+          role: input.role,
+          warehouseAssigned: normalizedWh,
+          authMode: activeSession.authMode,
+        },
+        true
+      );
+    }
   };
 
   const handleResetStaffPassword = async (
     id: string,
     newPassword: string,
-    mustResetOnNextLogin: boolean
+    mustResetOnNextLogin: boolean,
+    verifiedSelfCredentialReset: boolean = false
   ) => {
-    const target = staffAccounts.find((a) => a.id === id);
-    if (!target) return;
-    // Allow Admin or the user resetting their own password
+    const currentList = staffAccountsRef.current;
+    const target = currentList.find((a) => a.id === id);
+    if (!target) {
+      throw new Error('Data akun tidak ditemukan saat menyimpan password baru.');
+    }
+    // Allow Admin, active self, accounts marked mustResetPassword, or credential-verified self-reset from Login Screen
     const isSelf =
       target.username.toLowerCase() === activeSession.username.toLowerCase();
-    if (activeSession.role !== 'ADMIN' && !isSelf && !target.mustResetPassword) {
-      return;
+    if (
+      !verifiedSelfCredentialReset &&
+      activeSession.role !== 'ADMIN' &&
+      !isSelf &&
+      !target.mustResetPassword
+    ) {
+      throw new Error('Anda tidak memiliki izin untuk mengubah password akun ini.');
     }
 
     const cleanPass = newPassword.trim().slice(0, 20);
     persistForceResetFlag(target.username, mustResetOnNextLogin);
-
-    const nextList = staffAccounts.map((acc) =>
-      acc.id === id
-        ? {
-            ...acc,
-            pinCode: cleanPass,
-            mustResetPassword: mustResetOnNextLogin,
-          }
-        : acc
-    );
-    setStaffAccounts(nextList);
-    try {
-      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
-    } catch {
-      // Ignore
-    }
 
     const safeUname =
       target.username.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24) ||
@@ -1801,6 +1835,26 @@ export function AppContent() {
     const targetDocId = id.startsWith('default-')
       ? `staff_def_${safeUname}`
       : id;
+
+    const nextList = currentList.map((acc) =>
+      acc.id === id ||
+      acc.username.toLowerCase() === target.username.toLowerCase()
+        ? {
+            ...acc,
+            id: targetDocId,
+            pinCode: cleanPass,
+            mustResetPassword: mustResetOnNextLogin,
+          }
+        : acc
+    );
+    staffAccountsRef.current = nextList;
+    setStaffAccounts(nextList);
+    try {
+      localStorage.setItem('AGM_STAFF_ACCOUNTS', JSON.stringify(nextList));
+    } catch {
+      // Ignore
+    }
+
     const path = `staff_accounts/${targetDocId}`;
     try {
       await setDoc(
@@ -1830,7 +1884,7 @@ export function AppContent() {
     accountId: string,
     newPassword: string
   ) => {
-    await handleResetStaffPassword(accountId, newPassword, false);
+    await handleResetStaffPassword(accountId, newPassword, false, true);
   };
 
   const handleDeleteStaffAccount = async (id: string) => {
