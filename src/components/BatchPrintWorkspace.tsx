@@ -34,6 +34,7 @@ import {
 } from '../types';
 import {
   downloadPrintQueueTemplate,
+  parseAba182ReportFile,
   parsePrintQueueFile,
 } from '../utils/excelUpload';
 import {
@@ -162,6 +163,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     `TRX-${todayCompact}-001`
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const aba182FileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Keep PO sequence synchronized if transactionsCount increases
   React.useEffect(() => {
@@ -352,7 +354,7 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
         });
         setQueue((prev) => [...prev, ...normalizedItems]);
         setBannerMessage(
-          `Berhasil memuat ${normalizedItems.length} baris item dari file "${file.name}" ke antrean cetak 70x50mm${
+          `Berhasil memuat ${normalizedItems.length} baris item dari file "${file.name}" ke antrean cetak ${settings.widthMm}×${settings.heightMm}mm${
             !isAdmin ? ` (Warehouse otomatis diset ke ${userWarehouse} sesuai user login)` : ''
           }.`
         );
@@ -364,6 +366,81 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     } finally {
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleUploadAba182File = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const { sheetName, entries } = await parseAba182ReportFile(file);
+      if (entries.length === 0) {
+        setBannerMessage(
+          `Sheet "${sheetName}" pada file "${file.name}" tidak memiliki baris data yang valid.`
+        );
+        return;
+      }
+
+      let skippedOtherWhCount = 0;
+      const readyItems: LabelQueueItem[] = [];
+
+      for (const entry of entries) {
+        const it = entry.item;
+        if (isAdmin) {
+          const wh = entry.hasExplicitWarehouse
+            ? normalizeWarehouseCode(it.warehouse)
+            : adminDefaultWarehouse;
+          readyItems.push({
+            ...it,
+            warehouse: wh,
+            barcodeValue: buildCombinedBarcode(it.stockCode || it.partNumber, wh),
+          });
+        } else {
+          // Non-admin: strictly only load items for their logged-in warehouse (or rows without explicit warehouse)
+          if (
+            entry.hasExplicitWarehouse &&
+            normalizeWarehouseCode(it.warehouse) !== userWarehouse
+          ) {
+            skippedOtherWhCount++;
+            continue;
+          }
+          readyItems.push({
+            ...it,
+            warehouse: userWarehouse,
+            barcodeValue: buildCombinedBarcode(
+              it.stockCode || it.partNumber,
+              userWarehouse
+            ),
+          });
+        }
+      }
+
+      if (readyItems.length === 0) {
+        setBannerMessage(
+          `Report ABA182 "${file.name}" (Sheet "${sheetName}") memiliki ${entries.length} baris, namun tidak ada yang sesuai dengan Warehouse login Anda (${userWarehouse}).`
+        );
+        return;
+      }
+
+      const totalCopiesLoaded = readyItems.reduce((sum, it) => sum + it.copies, 0);
+      setQueue((prev) => [...prev, ...readyItems]);
+      setBannerMessage(
+        `Berhasil memuat ${readyItems.length} item (${totalCopiesLoaded} label) dari Report ABA182 Sheet "${sheetName}" ("${file.name}") · Qty/Label otomatis 1 · Status QC PASSED${
+          skippedOtherWhCount > 0
+            ? ` · ${skippedOtherWhCount} baris warehouse lain dilewati (akses ${userWarehouse})`
+            : ''
+        }.`
+      );
+    } catch (err) {
+      setBannerMessage(
+        `Gagal membaca Report ABA182: ${
+          err instanceof Error ? err.message : 'Format file tidak valid'
+        }`
+      );
+    } finally {
+      if (aba182FileInputRef.current) {
+        aba182FileInputRef.current.value = '';
       }
     }
   };
@@ -481,6 +558,13 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
             onChange={handleUploadQueueFile}
             className="hidden"
           />
+          <input
+            ref={aba182FileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.xlsm"
+            onChange={handleUploadAba182File}
+            className="hidden"
+          />
 
           {/* 2-Format Label Size Segmented Control */}
           <div className="flex flex-wrap items-center gap-2.5">
@@ -533,14 +617,26 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
             </button>
 
             {permissions.canUploadExcelQueue && (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 rounded-lg border border-slate-200/90 transition-all whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-slate-500" />
-                Upload Excel
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 rounded-lg border border-slate-200/90 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-slate-500" />
+                  Upload Excel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => aba182FileInputRef.current?.click()}
+                  title='Upload Report ABA182 (otomatis membaca Sheet "PO - SC")'
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:text-blue-800 bg-blue-50/90 hover:bg-blue-100/90 rounded-lg border border-blue-200/90 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-blue-600" />
+                  Upload ABA182
+                </button>
+              </>
             )}
 
             {(permissions.canPrintLabels ||
@@ -1072,14 +1168,28 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                     Baris Manual
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Upload Excel
-                  </button>
+                  {permissions.canUploadExcelQueue && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload Excel
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => aba182FileInputRef.current?.click()}
+                        title='Upload Report ABA182 (Sheet "PO - SC")'
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Upload ABA182
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -1092,25 +1202,37 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
                   Antrean Cetak Masih Kosong
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-4">
-                  Pilih part dari dropdown di atas, upload file Excel/CSV daftar barang, atau tambahkan baris item manual untuk mulai mencetak label 70x50mm.
+                  Pilih part dari dropdown di atas, upload file Excel / Report ABA182 (Sheet PO - SC), atau tambahkan baris manual untuk mulai mencetak label {settings.widthMm}×{settings.heightMm}mm.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleAddManualBlankItem}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Tambah Item Cetak Pertama
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload Excel / CSV
-                  </button>
+                  {permissions.canUploadExcelQueue && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => aba182FileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Upload ABA182 (PO - SC)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload Excel / CSV
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ) : (

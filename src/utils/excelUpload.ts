@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import {
   buildCombinedBarcode,
   LabelQueueItem,
+  normalizeWarehouseCode,
   PartInput,
   sanitizePartInput,
 } from '../types';
@@ -628,11 +629,409 @@ export async function parseMasterPartFile(file: File): Promise<PartInput[]> {
 }
 
 /**
- * Parses an uploaded Excel (.xlsx, .xls) or CSV (.csv) file directly into the 70x50mm Batch Print Queue.
+ * Finds the "PO - SC" worksheet inside an ABA182 Excel report workbook.
+ */
+function findAba182PoScSheetName(sheetNames: string[]): string | null {
+  const normalizeSheet = (s: string) =>
+    s.trim().toLowerCase().replace(/[\s\-–—_]+/g, '');
+  const exact = sheetNames.find((name) => normalizeSheet(name) === 'posc');
+  if (exact) return exact;
+  const fuzzy = sheetNames.find((name) => /\bpo\s*[-–—_/]?\s*sc\b/i.test(name));
+  return fuzzy || null;
+}
+
+/**
+ * Parses a numeric quantity value from Excel (handles numbers, Indonesian "1.250,00", or US "1,250.00").
+ */
+function parseExcelQuantity(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  const str = String(raw ?? '')
+    .replace(/\u00a0/g, ' ')
+    .trim();
+  if (!str) return 0;
+
+  // Remove non-numeric units/symbols except digits, dot, comma, minus
+  const cleaned = str.replace(/[^0-9.,-]/g, '');
+  if (!cleaned) return 0;
+
+  // Determine decimal vs thousand separator
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    // Whichever appears last is the decimal separator
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    const normalized =
+      lastComma > lastDot
+        ? cleaned.replace(/\./g, '').replace(',', '.')
+        : cleaned.replace(/,/g, '');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  if (cleaned.includes(',')) {
+    const parts = cleaned.split(',');
+    // e.g. "12,00" or "2,5" -> decimal; "1,000" -> thousand
+    const normalized =
+      parts.length === 2 && parts[1].length !== 3
+        ? cleaned.replace(',', '.')
+        : cleaned.replace(/,/g, '');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export interface Aba182ParsedEntry {
+  item: LabelQueueItem;
+  hasExplicitWarehouse: boolean;
+}
+
+export interface Aba182ParseResult {
+  sheetName: string;
+  entries: Aba182ParsedEntry[];
+}
+
+const ABA182_HEADER_SIGNATURES = [
+  'stockcode',
+  'stockclass',
+  'partnumber',
+  'description',
+  'warehouse',
+  'binloc',
+  'uoi',
+  'pono',
+  'receiveddateonsite',
+  'qtyreceiveduoi',
+];
+
+function extractWorksheetRowsWithAutoHeader(
+  worksheet: XLSX.WorkSheet
+): Record<string, unknown>[] {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
+    header: 1,
+    defval: '',
+    raw: true,
+  });
+  if (matrix.length === 0) return [];
+
+  // Scan the first 35 rows to locate the actual table header row (BI Launchpad / Ellipse reports often have title/filter rows at top)
+  let bestHeaderIdx = 0;
+  let bestScore = -1;
+  const maxScan = Math.min(35, matrix.length);
+
+  for (let r = 0; r < maxScan; r++) {
+    const rowCells = matrix[r];
+    if (!Array.isArray(rowCells)) continue;
+    let score = 0;
+    for (const cell of rowCells) {
+      const norm = String(cell ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      if (!norm) continue;
+      if (ABA182_HEADER_SIGNATURES.includes(norm)) {
+        score += 3;
+      } else if (
+        ABA182_HEADER_SIGNATURES.some(
+          (sig) => sig.length >= 5 && norm.includes(sig)
+        )
+      ) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestHeaderIdx = r;
+    }
+  }
+
+  const headerRow = matrix[bestHeaderIdx];
+  if (!Array.isArray(headerRow)) return [];
+
+  const headers = headerRow.map((cell, idx) => {
+    const cleaned = String(cell ?? '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || `__COL_${idx}`;
+  });
+
+  const records: Record<string, unknown>[] = [];
+  for (let r = bestHeaderIdx + 1; r < matrix.length; r++) {
+    const rowCells = matrix[r];
+    if (!Array.isArray(rowCells)) continue;
+    const obj: Record<string, unknown> = {};
+    let hasAnyValue = false;
+    for (let c = 0; c < headers.length; c++) {
+      const val = c < rowCells.length ? rowCells[c] : '';
+      if (val !== '' && val !== null && val !== undefined) {
+        hasAnyValue = true;
+      }
+      obj[headers[c]] = val;
+    }
+    if (hasAnyValue) {
+      records.push(obj);
+    }
+  }
+  return records;
+}
+
+function findAba182RawCell(
+  row: Record<string, unknown>,
+  candidates: string[]
+): unknown {
+  const keys = Object.keys(row);
+  const normalizedKeys = keys.map((k) => ({
+    key: k,
+    norm: k.toLowerCase().replace(/[^a-z0-9]/g, ''),
+  }));
+
+  // 1. Exact normalized header match — if the column exists in the sheet, trust it directly (even if blank on this row)
+  for (const candidate of candidates) {
+    const target = candidate.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const exact = normalizedKeys.find((entry) => entry.norm === target);
+    if (exact) {
+      return row[exact.key];
+    }
+  }
+
+  // 2. Fallback substring match only for specific multi-character header names (>= 5 chars) when exact column wasn't present
+  for (const candidate of candidates) {
+    const target = candidate.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (target.length < 5) continue;
+    const partial = normalizedKeys.find((entry) => entry.norm.includes(target));
+    if (partial) {
+      return row[partial.key];
+    }
+  }
+
+  return '';
+}
+
+function findAba182TextCell(
+  row: Record<string, unknown>,
+  candidates: string[]
+): string {
+  const raw = findAba182RawCell(row, candidates);
+  if (raw === undefined || raw === null) return '';
+  return String(raw).trim();
+}
+
+function extractAba182StockClass(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || /^[-–—]+$/.test(trimmed)) return '-';
+  const match = trimmed.match(/[-–—]\s*(.+)$/);
+  if (match && match[1] && match[1].trim()) {
+    return match[1].trim();
+  }
+  return trimmed;
+}
+
+function parseAba182Worksheet(
+  worksheet: XLSX.WorkSheet,
+  sheetName: string
+): Aba182ParseResult {
+  const rows = extractWorksheetRowsWithAutoHeader(worksheet);
+  const today = getLocalTodayIso();
+  const entries: Aba182ParsedEntry[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+
+    const stockCode = findAba182TextCell(row, [
+      'Stock Code',
+      'StockCode',
+      'Stock_Code',
+      'Kode Stok',
+      'Kode Stock',
+    ]);
+    const rawStockClass = findAba182TextCell(row, [
+      'Stock Class',
+      'StockClass',
+      'Stock_Class',
+      'SClass',
+      'Class',
+    ]);
+    const stockClass = extractAba182StockClass(rawStockClass);
+    const partNumber = findAba182TextCell(row, [
+      'Part Number',
+      'PartNumber',
+      'Part_Number',
+      'Part No',
+      'PartNo',
+      'Mnemonic',
+    ]);
+    const description = findAba182TextCell(row, [
+      'Description',
+      'Item Description',
+      'Stock Description',
+      'Material Description',
+      'Desc',
+      'Nama Barang',
+    ]);
+    const rawWarehouse = findAba182TextCell(row, [
+      'Warehouse',
+      'Warehouse Code',
+      'WH',
+      'Whse',
+    ]);
+    const binLoc =
+      findAba182TextCell(row, [
+        'Bin Loc',
+        'BinLoc',
+        'Bin_Loc',
+        'Bin Location',
+        'Storage Bin',
+        'Bin',
+      ]) || '-';
+    const uoi = (
+      findAba182TextCell(row, ['UOI', 'Unit of Issue', 'UOM', 'Unit', 'Satuan']) ||
+      'PCS'
+    ).toUpperCase();
+    const poNo =
+      findAba182TextCell(row, [
+        'PO No',
+        'PONo',
+        'PO_No',
+        'PO Number',
+        'PONumber',
+        'Purchase Order',
+        'No PO',
+        'Document Number',
+      ]) || `DOC-${today.replace(/-/g, '').slice(2)}-${String(i + 1).padStart(2, '0')}`;
+    const rawReceivedDate = findAba182RawCell(row, [
+      'Received Date (Onsite)',
+      'Received Date Onsite',
+      'Recv Date (Onsite)',
+      'Recv Date Onsite',
+      'Receipt Date (Onsite)',
+      'Received Date',
+      'Onsite Date',
+      'Receipt Date',
+      'Tanggal Terima',
+      'Tanggal',
+    ]);
+    const rawQtyReceived = findAba182RawCell(row, [
+      'Qty Received (UOI)',
+      'Qty Received UOI',
+      'Qty Recv (UOI)',
+      'Qty Recv UOI',
+      'Received Qty (UOI)',
+      'Qty Received',
+      'Received Qty',
+    ]);
+
+    // Skip blank, repeated-header, or summary Total rows
+    const scLower = stockCode.toLowerCase();
+    const descLower = description.toLowerCase();
+    if (!stockCode && !partNumber && !description) continue;
+    if (scLower === 'stock code' || descLower === 'description') continue;
+    if (
+      /^(grand\s*)?total$|^sub\s*total$/i.test(scLower) ||
+      (!stockCode && /^(grand\s*)?total$|^sub\s*total$/i.test(descLower))
+    ) {
+      continue;
+    }
+
+    const effectiveStockCode =
+      stockCode || partNumber || `SC-${String(entries.length + 1).padStart(4, '0')}`;
+    const effectivePartNumber = partNumber || effectiveStockCode;
+    const prodDate = normalizeExcelDateToIso(rawReceivedDate, today);
+
+    const parsedQtyReceived = parseExcelQuantity(rawQtyReceived);
+    const copies = Math.min(
+      100,
+      Math.max(1, Math.round(parsedQtyReceived > 0 ? parsedQtyReceived : 1))
+    );
+
+    const cleanWarehouse = normalizeWarehouseCode(rawWarehouse || 'LBR1');
+    const cleanPart = sanitizePartInput({
+      stockCode: effectiveStockCode,
+      stockClass,
+      partNumber: effectivePartNumber,
+      partName: description || effectivePartNumber,
+      category: 'PT Antang Gunung Meratus',
+      unit: uoi,
+      standardPack: 1, // Qty Per Label otomatis angka 1 sesuai spesifikasi ABA182
+      rackLocation: binLoc,
+      warehouse: cleanWarehouse,
+    });
+
+    entries.push({
+      hasExplicitWarehouse: Boolean(rawWarehouse.trim()),
+      item: {
+        queueId: `aba182-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+        stockCode: cleanPart.stockCode,
+        stockClass: cleanPart.stockClass,
+        partNumber: cleanPart.partNumber,
+        partName: cleanPart.partName,
+        category: 'PT Antang Gunung Meratus',
+        unit: cleanPart.unit,
+        qtyPerLabel: 1, // Otomatis angka 1
+        lotNumber: poNo.slice(0, 60), // PO No -> No Document Number
+        rackLocation: cleanPart.rackLocation, // Bin Loc -> Bin Location
+        warehouse: cleanPart.warehouse,
+        barcodeValue: buildCombinedBarcode(cleanPart.stockCode, cleanPart.warehouse),
+        prodDate: prodDate.slice(0, 20), // Received Date (Onsite) -> Tanggal
+        qcStatus: 'PASSED', // Otomatis PASSED
+        copies, // Qty Received (UOI) -> Jumlah Copy
+      },
+    });
+  }
+
+  return { sheetName, entries };
+}
+
+/**
+ * Parses an uploaded ABA182 Report Excel file (.xlsx, .xls, .xlsm) specifically reading the "PO - SC" sheet.
+ */
+export async function parseAba182ReportFile(
+  file: File
+): Promise<Aba182ParseResult> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+    throw new Error('File Excel kosong atau tidak memiliki sheet.');
+  }
+
+  const targetSheetName = findAba182PoScSheetName(workbook.SheetNames);
+  if (!targetSheetName) {
+    throw new Error(
+      `Sheet "PO - SC" tidak ditemukan pada file ABA182 ini (Sheet tersedia: ${workbook.SheetNames.join(
+        ', '
+      )}).`
+    );
+  }
+
+  const worksheet = workbook.Sheets[targetSheetName];
+  if (!worksheet) {
+    throw new Error(`Sheet "${targetSheetName}" tidak dapat dibaca.`);
+  }
+
+  return parseAba182Worksheet(worksheet, targetSheetName);
+}
+
+/**
+ * Parses an uploaded Excel (.xlsx, .xls) or CSV (.csv) file directly into the Batch Print Queue.
+ * Automatically detects and parses ABA182 workbooks if a "PO - SC" sheet is present.
  */
 export async function parsePrintQueueFile(file: File): Promise<LabelQueueItem[]> {
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
+  if (!workbook.SheetNames || workbook.SheetNames.length === 0) return [];
+
+  // Auto-detect ABA182 workbook if user uploaded it via the standard Excel upload button
+  const abaSheet = findAba182PoScSheetName(workbook.SheetNames);
+  if (abaSheet && workbook.Sheets[abaSheet]) {
+    return parseAba182Worksheet(workbook.Sheets[abaSheet], abaSheet).entries.map(
+      (e) => e.item
+    );
+  }
+
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) return [];
 
