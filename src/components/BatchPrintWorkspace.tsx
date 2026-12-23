@@ -374,10 +374,13 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const { sheetName, entries } = await parseAba182ReportFile(file);
+      const { sheetName, entries, skippedStockClassPCount } =
+        await parseAba182ReportFile(file);
       if (entries.length === 0) {
         setBannerMessage(
-          `Sheet "${sheetName}" pada file "${file.name}" tidak memiliki baris data yang valid.`
+          skippedStockClassPCount > 0
+            ? `Semua ${skippedStockClassPCount} baris pada Report ABA182 Sheet "${sheetName}" memiliki Stock Class P sehingga tidak dimuat (hanya Stock Class selain P yang masuk).`
+            : `Sheet "${sheetName}" pada file "${file.name}" tidak memiliki baris data yang valid.`
         );
         return;
       }
@@ -418,7 +421,11 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
 
       if (readyItems.length === 0) {
         setBannerMessage(
-          `Report ABA182 "${file.name}" (Sheet "${sheetName}") memiliki ${entries.length} baris, namun tidak ada yang sesuai dengan Warehouse login Anda (${userWarehouse}).`
+          `Report ABA182 "${file.name}" (Sheet "${sheetName}") memiliki ${entries.length} baris selain Stock Class P, namun tidak ada yang sesuai dengan Warehouse login Anda (${userWarehouse})${
+            skippedStockClassPCount > 0
+              ? ` (${skippedStockClassPCount} baris Stock Class P dilewati)`
+              : ''
+          }.`
         );
         return;
       }
@@ -427,6 +434,10 @@ export const BatchPrintWorkspace: React.FC<BatchPrintWorkspaceProps> = ({
       setQueue((prev) => [...prev, ...readyItems]);
       setBannerMessage(
         `Berhasil memuat ${readyItems.length} item (${totalCopiesLoaded} label) dari Report ABA182 Sheet "${sheetName}" ("${file.name}") · Qty/Label otomatis 1 · Status QC PASSED${
+          skippedStockClassPCount > 0
+            ? ` · ${skippedStockClassPCount} baris Stock Class P dilewati`
+            : ''
+        }${
           skippedOtherWhCount > 0
             ? ` · ${skippedOtherWhCount} baris warehouse lain dilewati (akses ${userWarehouse})`
             : ''

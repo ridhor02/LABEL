@@ -692,6 +692,7 @@ export interface Aba182ParsedEntry {
 export interface Aba182ParseResult {
   sheetName: string;
   entries: Aba182ParsedEntry[];
+  skippedStockClassPCount: number;
 }
 
 const ABA182_HEADER_SIGNATURES = [
@@ -838,6 +839,7 @@ function parseAba182Worksheet(
   const rows = extractWorksheetRowsWithAutoHeader(worksheet);
   const today = getLocalTodayIso();
   const entries: Aba182ParsedEntry[] = [];
+  let skippedStockClassPCount = 0;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -937,6 +939,12 @@ function parseAba182Worksheet(
       continue;
     }
 
+    // Filter ABA182: hanya Stock Class selain "P" yang boleh masuk; Stock Class "P" otomatis dilewati
+    if (stockClass.trim().toUpperCase() === 'P') {
+      skippedStockClassPCount++;
+      continue;
+    }
+
     const effectiveStockCode =
       stockCode || partNumber || `SC-${String(entries.length + 1).padStart(4, '0')}`;
     const effectivePartNumber = partNumber || effectiveStockCode;
@@ -983,7 +991,7 @@ function parseAba182Worksheet(
     });
   }
 
-  return { sheetName, entries };
+  return { sheetName, entries, skippedStockClassPCount };
 }
 
 /**
